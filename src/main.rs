@@ -2,6 +2,7 @@ mod app;
 mod config;
 mod highlighter;
 mod modbus;
+mod protocol;
 mod types;
 mod ui;
 mod worker;
