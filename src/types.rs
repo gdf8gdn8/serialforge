@@ -14,10 +14,18 @@ use serialport::{
 };
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntryDirection {
+    Tx,
+    Rx,
+}
+
 #[derive(Debug, Clone)]
 pub struct TerminalEntry {
     pub timestamp: DateTime<Local>,
     pub data: Vec<u8>,
+    pub direction: EntryDirection,
+    pub elapsed_since_prev_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +105,7 @@ pub enum ToolTab {
     #[default]
     TransmitPresets,
     ModbusHelper,
+    ProtocolAnalyzer,
     BinaryFile,
     Scripting,
     SystemLog,

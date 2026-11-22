@@ -41,5 +41,5 @@ This document outlines planned improvements, feature suggestions, and architectu
 - [x] **Macro Keyboard Shortcuts**: Configurable keybindings (`F1`-`F12`, `Ctrl+1..9`) to trigger user presets or launch automation scripts instantly.
 
 ### 9. Protocol Analyzers & Inspections
-- [ ] **Packet Delimiter / Framing Inspector**: Configurable frame delimiter (e.g. SLIP `0xC0`, COBS, or fixed length) to break raw stream into discrete packet views.
-- [ ] **Bidirectional Packet Interleaving (TX + RX View)**: Visual indication in the terminal showing transmitted commands intertwined with received responses and round-trip elapsed times.
+- [x] **Packet Delimiter / Framing Inspector**: Configurable frame delimiter (e.g. SLIP `0xC0`, COBS, or fixed length) to break raw stream into discrete packet views.
+- [x] **Bidirectional Packet Interleaving (TX + RX View)**: Visual indication in the terminal showing transmitted commands intertwined with received responses and round-trip elapsed times.

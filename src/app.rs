@@ -129,6 +129,14 @@ pub struct SerialForgeApp {
     pub modbus_value_or_count: u16,
     pub modbus_hex_input: String,
 
+    // Protocol Framing Inspector State
+    pub framing_mode: crate::protocol::FramingMode,
+    pub custom_frame_start: String,
+    pub custom_frame_end: String,
+    pub fixed_frame_len: usize,
+    pub interleaved_view: bool,
+    pub last_entry_instant: Option<Instant>,
+
     // File Transfer
     pub file_path: Option<PathBuf>,
     pub chunk_size: usize,
@@ -264,6 +272,12 @@ impl SerialForgeApp {
             modbus_address: 0,
             modbus_value_or_count: 10,
             modbus_hex_input: String::new(),
+            framing_mode: crate::protocol::FramingMode::None,
+            custom_frame_start: String::new(),
+            custom_frame_end: String::new(),
+            fixed_frame_len: 16,
+            interleaved_view: false,
+            last_entry_instant: None,
             file_path: None,
             chunk_size: config.chunk_size,
             chunk_delay_ms: config.chunk_delay_ms,
@@ -396,9 +410,15 @@ print("Automation sequence completed.");
                         self.log_file_bytes += bytes.len();
                         let _ = f.flush();
                     }
+                    let now = Instant::now();
+                    let elapsed = self.last_entry_instant.map(|last| now.duration_since(last).as_millis() as u64);
+                    self.last_entry_instant = Some(now);
+
                     self.rx_entries.push(crate::types::TerminalEntry {
                         timestamp: chrono::Local::now(),
                         data: bytes.clone(),
+                        direction: crate::types::EntryDirection::Rx,
+                        elapsed_since_prev_ms: elapsed,
                     });
                     if self.rx_entries.len() > 10_000 {
                         let excess = self.rx_entries.len() - 10_000;
@@ -488,6 +508,26 @@ print("Automation sequence completed.");
         };
 
         self.tx_bytes += payload.len();
+        let now = Instant::now();
+        let elapsed = self.last_entry_instant.map(|last| now.duration_since(last).as_millis() as u64);
+        self.last_entry_instant = Some(now);
+
+        // Record TX packet in rx_entries for interleaved inspection view
+        self.rx_entries.push(crate::types::TerminalEntry {
+            timestamp: chrono::Local::now(),
+            data: payload.clone(),
+            direction: crate::types::EntryDirection::Tx,
+            elapsed_since_prev_ms: elapsed,
+        });
+        if self.rx_entries.len() > 10_000 {
+            let excess = self.rx_entries.len() - 10_000;
+            self.rx_entries.drain(0..excess);
+        }
+
+        if self.interleaved_view {
+            self.cached_formatted_text = None;
+        }
+
         let _ = self.cmd_tx.send(TxCmd::SendData(payload));
     }
 
@@ -740,17 +780,35 @@ print("Automation sequence completed.");
             }
         };
 
-        if self.show_timestamps {
+        if self.show_timestamps || self.interleaved_view {
             let mut out = String::new();
             for entry in &self.rx_entries {
-                let ts = entry.timestamp.format("[%H:%M:%S%.3f] ").to_string();
+                if !self.interleaved_view && entry.direction == crate::types::EntryDirection::Tx {
+                    continue;
+                }
+                let prefix = match (self.show_timestamps, self.interleaved_view) {
+                    (true, true) => {
+                        let dir_tag = match entry.direction {
+                            crate::types::EntryDirection::Tx => "TX: ",
+                            crate::types::EntryDirection::Rx => "RX: ",
+                        };
+                        let delta = entry.elapsed_since_prev_ms.map_or(String::new(), |ms| format!("(+{ms}ms) "));
+                        format!("{} {dir_tag}{delta}", entry.timestamp.format("[%H:%M:%S%.3f]"))
+                    }
+                    (true, false) => entry.timestamp.format("[%H:%M:%S%.3f] ").to_string(),
+                    (false, true) => match entry.direction {
+                        crate::types::EntryDirection::Tx => "TX: ".to_string(),
+                        crate::types::EntryDirection::Rx => "RX: ".to_string(),
+                    },
+                    (false, false) => String::new(),
+                };
                 match self.view_mode {
                     ViewMode::Ascii => {
                         let text = String::from_utf8_lossy(&entry.data);
                         for line in text.split('\n') {
                             let clean_line = line.trim_end_matches('\r');
                             if !clean_line.is_empty() && line_matches_filter(clean_line) {
-                                out.push_str(&ts);
+                                out.push_str(&prefix);
                                 out.push_str(clean_line);
                                 out.push('\n');
                             }
@@ -766,7 +824,7 @@ print("Automation sequence completed.");
                                 let _ = write!(hex_part, "{b:02X}");
                             }
                             if line_matches_filter(&hex_part) {
-                                out.push_str(&ts);
+                                out.push_str(&prefix);
                                 out.push_str(&hex_part);
                                 out.push('\n');
                             }
@@ -791,7 +849,7 @@ print("Automation sequence completed.");
                             }
                             let line_repr = format!("{hex_part:<48} | {ascii_part}");
                             if line_matches_filter(&line_repr) {
-                                out.push_str(&ts);
+                                out.push_str(&prefix);
                                 out.push_str(&line_repr);
                                 out.push('\n');
                             }
@@ -1033,6 +1091,11 @@ impl eframe::App for SerialForgeApp {
                     ToolTab::ModbusHelper,
                     "⚙ Modbus RTU",
                 );
+                ui.selectable_value(
+                    &mut self.active_tab,
+                    ToolTab::ProtocolAnalyzer,
+                    "🔬 Protocol Analyzer",
+                );
                 ui.selectable_value(&mut self.active_tab, ToolTab::BinaryFile, "📁 Binary File");
                 ui.selectable_value(
                     &mut self.active_tab,
@@ -1054,6 +1117,9 @@ impl eframe::App for SerialForgeApp {
                 }
                 ToolTab::ModbusHelper => {
                     ui::tabs::modbus_helper::render_modbus_tab(self, ui);
+                }
+                ToolTab::ProtocolAnalyzer => {
+                    ui::tabs::protocol_analyzer::render_protocol_tab(self, ui);
                 }
                 ToolTab::BinaryFile => {
                     ui::tabs::binary_file::render_binary_file_tab(self, ui);
@@ -1140,6 +1206,12 @@ mod tests {
             modbus_address: 0,
             modbus_value_or_count: 10,
             modbus_hex_input: String::new(),
+            framing_mode: crate::protocol::FramingMode::None,
+            custom_frame_start: String::new(),
+            custom_frame_end: String::new(),
+            fixed_frame_len: 16,
+            interleaved_view: false,
+            last_entry_instant: None,
             file_path: None,
             chunk_size: 256,
             chunk_delay_ms: 10,
@@ -1212,6 +1284,8 @@ mod tests {
         app.rx_entries.push(crate::types::TerminalEntry {
             timestamp: chrono::Local::now(),
             data: b"HELLO WORLD\n".to_vec(),
+            direction: crate::types::EntryDirection::Rx,
+            elapsed_since_prev_ms: None,
         });
         let formatted = app.compute_formatted_text();
         assert!(formatted.contains("HELLO WORLD"));
@@ -1248,5 +1322,30 @@ mod tests {
         app.filter_invert = false;
         let formatted = app.compute_formatted_text();
         assert_eq!(formatted, "WARN: high\nERROR: fatal\n");
+    }
+
+    #[test]
+    fn test_interleaved_tx_rx_view() {
+        let mut app = create_test_app();
+        app.view_mode = ViewMode::Ascii;
+        app.interleaved_view = true;
+
+        app.rx_entries.push(crate::types::TerminalEntry {
+            timestamp: chrono::Local::now(),
+            data: b"AT+PING\n".to_vec(),
+            direction: crate::types::EntryDirection::Tx,
+            elapsed_since_prev_ms: None,
+        });
+
+        app.rx_entries.push(crate::types::TerminalEntry {
+            timestamp: chrono::Local::now(),
+            data: b"OK\n".to_vec(),
+            direction: crate::types::EntryDirection::Rx,
+            elapsed_since_prev_ms: Some(42),
+        });
+
+        let formatted = app.compute_formatted_text();
+        assert!(formatted.contains("TX: AT+PING"));
+        assert!(formatted.contains("RX: OK"));
     }
 }

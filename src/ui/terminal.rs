@@ -24,6 +24,13 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
             app.cached_formatted_text = None;
         }
 
+        let prev_interleaved = app.interleaved_view;
+        ui.checkbox(&mut app.interleaved_view, "TX+RX Interleaved")
+            .on_hover_text("Show transmitted (TX) commands and received (RX) responses interleaved with elapsed times");
+        if app.interleaved_view != prev_interleaved {
+            app.cached_formatted_text = None;
+        }
+
         ui.separator();
 
         // 1. Log-to-File (Live Capture Stream)
