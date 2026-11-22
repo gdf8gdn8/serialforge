@@ -7,31 +7,43 @@ A fast, modern, cross-platform serial terminal inspired by **HTerm** and **Seria
 ## 🌟 Key Features
 
 * **Cross-Platform**: Runs natively on Linux, macOS, and Windows.
-* **Non-Blocking Architecture**: Multi-threaded design using `crossbeam-channel` keeps the UI responsive (60+ FPS) even during high-throughput serial transfers.
+* **Non-Blocking Architecture & Async Background Processing**:
+  * Multi-threaded design using `crossbeam-channel` keeps the UI responsive (60+ FPS) even during high-throughput serial transfers.
+  * Dedicated background worker for asynchronous terminal text formatting and live regex filtering to eliminate GUI frame drops.
 * **Display Modes**: Live switching between **ASCII**, **HEX**, and **Mixed** (HEX + ASCII side-by-side) terminal output views.
-* **Flexible EOL (Line Endings)**: Support for `None`, `NULL (0x00)`, `CR (\r)`, `LF (\n)`, `CRLF (\r\n)`, and `ETX (0x03)`.
-* **Command History**:
-* Step through sent commands using `Up` / `Down` arrow keys inside the command input box.
-* Instant drop-down selector (`📜 History`) to quickly pick previously executed commands.
-
-
-* **Preconfigured Command Macros (Presets)**:
-* Store, manage, and label custom command sequences (e.g., `AT`, `ATI`, `AT+RST`).
-* One-click **Send**, **Load into input**, or **Delete** macros.
-
-
+* **Line Timestamps & ANSI Escape Sequences**:
+  * Optional millisecond-precision timestamps (`[HH:MM:SS.mmm]`) per received line or chunk.
+  * Real-time ANSI/VT100 16-color code parsing and syntax rendering.
+* **Terminal Search & Live Filtering**:
+  * In-terminal interactive search (`Ctrl+F`) with regex, case sensitivity, match counting, and next/previous match jump navigation.
+  * Live regex & substring line filter with an invert ("exclude") match option.
+* **Modbus RTU Master Helper**:
+  * Visual frame builder with automatic CRC-16 calculation for Read Coils, Discrete Inputs, Holding Registers, Input Registers, Write Single Coil/Register, and Multiple Coils/Registers.
+  * Interactive CRC-16 calculator, validator, and response/exception decoder.
+* **Protocol Framing Inspector & Delimiters**:
+  * Discrete packet inspector supporting **STX-ETX** (`0x02`...`0x03`), **DLE-STX / DLE-ETX** (binary framing with byte unstuffing), **SLIP** (`0xC0`), **COBS** (`0x00`), custom hex delimiters, and fixed byte length slicing.
+  * **Bidirectional TX+RX Interleaving**: View transmitted commands and received responses intertwined in chronological sequence with round-trip delta latency (`+Δ ms`).
+* **Session Logging & Export**:
+  * Live log-to-file stream capture to disk.
+  * Export current terminal view snapshot directly to a file.
+* **Connection Resilience & Ergonomics**:
+  * Auto-reconnect on device reboot or USB hotplug resets.
+  * Custom baud rate manual input in addition to common presets.
+* **Flexible EOL & Binary/HEX Send Modes**:
+  * Support for `None`, `NULL (0x00)`, `CR (\r)`, `LF (\n)`, `CRLF (\r\n)`, and `ETX (0x03)`.
+  * HEX transmission mode (`01 03 00 00 00 0A C5 CD`) for raw binary protocols without UTF-8 encoding.
+  * Configurable repeat/periodic transmission timer.
+* **Command History & Macro Keyboard Shortcuts**:
+  * Step through sent commands using `Up` / `Down` arrow keys or the history drop-down.
+  * Preconfigured command macro presets with configurable keybindings (`F1`–`F12`, `Ctrl+1`–`Ctrl+9`).
+  * Instant automation hotkeys: `F5` to run scripts and `Shift+F5` to abort.
 * **Paced Binary File Transfer**:
-* Send firmware/binary payloads via native file dialog (`rfd`).
-* Configurable **chunk size** and **inter-chunk delay (ms)** to prevent receiver buffer overruns.
-* Real-time transfer progress bar.
-
-
-* **Embedded Rhai Scripting Engine**:
-* Execute automated testing and tactical rpg scripts in a background thread.
-* Built-in syntax-highlighted code editor.
-* Exposed API functions: `serial_send(data)`, `serial_read_line(timeout_ms)`, and `print(msg)`.
-
-
+  * Send firmware/binary payloads via native file dialog (`rfd`).
+  * Configurable **chunk size** and **inter-chunk delay (ms)** with live progress tracking.
+* **Extended Rhai Scripting Engine**:
+  * Execute test sequences and automation scripts in the background.
+  * Built-in syntax-highlighted code editor with clipboard pasting.
+  * Comprehensive API: `serial_send`, `serial_write_hex`, `serial_write_bytes`, `serial_read_line`, `serial_wait_for`, `sleep_ms`, `export_report`, `modbus_crc16`, `modbus_build_read_holding`, `modbus_build_write_register`, and `modbus_decode_response`.
 * **System Console Log**: Separate diagnostic window recording timestamped connection events, transfers, script logs, and hardware errors.
 * **Theme Switcher**: Instant toggle between **Dark** and **Light** themes.
 
@@ -122,31 +134,41 @@ cargo run --release
 | Function | Return Type | Description |
 | --- | --- | --- |
 | `serial_send("text")` | `()` | Sends the string payload to the connected serial port. |
+| `serial_write_hex("01 03 ...")` | `()` | Decodes hex string and sends raw bytes. |
+| `serial_write_bytes([1, 2, 3])` | `()` | Sends an array of raw byte integers. |
 | `serial_read_line(timeout_ms)` | `String` | Blocks up to `timeout_ms` waiting for a line ending in `\r` or `\n`. |
+| `serial_wait_for("pattern", timeout_ms)` | `bool` | Waits up to `timeout_ms` for a matching substring pattern. |
+| `sleep_ms(ms)` | `()` | Sleeps execution for specified milliseconds. |
+| `export_report("file.csv", content)` | `bool` | Appends report data or metrics directly to disk. |
+| `modbus_crc16([slave, func, ...])` | `i64` | Calculates Modbus RTU CRC-16 checksum. |
+| `modbus_build_read_holding(slave, addr, count)` | `Array` | Builds Read Holding Registers request with CRC. |
+| `modbus_build_write_register(slave, addr, val)` | `Array` | Builds Write Single Register request with CRC. |
+| `modbus_decode_response([bytes])` | `String` | Decodes Modbus RTU response frame into human-readable text. |
 | `print("message")` | `()` | Prints output to the Script Execution Log panel. |
 
 ### Example Script
 
 ```rhai
-// Simple AT Command Handshake Script
-print("Starting device test...");
+// Modbus RTU Query & Report Automation Script
+print("Starting Modbus RTU query sequence...");
 
-// Send AT Command
-serial_send("AT\r\n");
+// Build Read Holding Registers frame (Slave 1, Address 0, Count 2)
+let frame = modbus_build_read_holding(1, 0, 2);
+serial_write_bytes(frame);
 
-// Read response within 2000 ms
-let response = serial_read_line(2000);
-print("Received: " + response);
+// Wait for response line or data within 1000 ms
+sleep_ms(150);
+let resp = serial_read_line(1000);
+print("Raw Response: " + resp);
 
-if response.contains("OK") {
-    print("Handshake successful! Querying device info...");
-    serial_send("ATI\r\n");
-    let info = serial_read_line(2000);
-    print("Device Info: " + info);
-} else {
-    print("Error: Device did not respond with OK.");
+// Assert expectation
+if serial_wait_for("OK", 500) {
+    print("Device reported ready!");
 }
 
+// Log test results
+export_report("modbus_run.log", `Run at ${resp}\n`);
+print("Test completed.");
 ```
 
 ---
