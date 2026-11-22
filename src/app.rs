@@ -52,6 +52,25 @@ pub enum ModbusSubTab {
     CalculatorDecoder,
 }
 
+#[derive(Debug, Clone)]
+pub struct FormatRequest {
+    pub req_id: u64,
+    pub rx_buffer: Vec<u8>,
+    pub rx_entries: Vec<crate::types::TerminalEntry>,
+    pub view_mode: ViewMode,
+    pub show_timestamps: bool,
+    pub interleaved_view: bool,
+    pub filter_text: String,
+    pub filter_is_regex: bool,
+    pub filter_invert: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct FormatResponse {
+    pub req_id: u64,
+    pub formatted_text: String,
+}
+
 pub struct SerialForgeApp {
     pub available_ports: Vec<String>,
     pub selected_port: String,
@@ -79,6 +98,10 @@ pub struct SerialForgeApp {
     pub view_mode: ViewMode,
     pub show_timestamps: bool,
     pub cached_formatted_text: Option<String>,
+    pub is_formatting_async: bool,
+    pub formatting_req_tx: Sender<FormatRequest>,
+    pub formatting_res_rx: Receiver<FormatResponse>,
+    pub current_format_req_id: u64,
     pub auto_scroll: bool,
     pub rx_bytes: usize,
     pub tx_bytes: usize,
@@ -172,6 +195,27 @@ impl SerialForgeApp {
             script_running.clone(),
         );
 
+        let (format_req_tx, format_req_rx) = unbounded::<FormatRequest>();
+        let (format_res_tx, format_res_rx) = unbounded::<FormatResponse>();
+        let ctx_clone = cc.egui_ctx.clone();
+
+        thread::spawn(move || {
+            while let Ok(req) = format_req_rx.recv() {
+                // Drain newer requests if user typed rapidly, keeping only the latest
+                let mut latest_req = req;
+                while let Ok(newer_req) = format_req_rx.try_recv() {
+                    latest_req = newer_req;
+                }
+
+                let text = Self::compute_formatted_text_worker(&latest_req);
+                let _ = format_res_tx.send(FormatResponse {
+                    req_id: latest_req.req_id,
+                    formatted_text: text,
+                });
+                ctx_clone.request_repaint();
+            }
+        });
+
         let ports = serialport::available_ports()
             .unwrap_or_default()
             .into_iter()
@@ -238,6 +282,10 @@ impl SerialForgeApp {
             view_mode: config.view_mode,
             show_timestamps: config.show_timestamps,
             cached_formatted_text: None,
+            is_formatting_async: false,
+            formatting_req_tx: format_req_tx,
+            formatting_res_rx: format_res_rx,
+            current_format_req_id: 0,
             auto_scroll: config.auto_scroll,
             rx_bytes: 0,
             tx_bytes: 0,
@@ -385,6 +433,14 @@ print("Automation sequence completed.");
     }
 
     fn handle_events(&mut self) {
+        // Drain any completed background formatting responses
+        while let Ok(res) = self.formatting_res_rx.try_recv() {
+            if res.req_id == self.current_format_req_id {
+                self.cached_formatted_text = Some(res.formatted_text);
+                self.is_formatting_async = false;
+            }
+        }
+
         while let Ok(evt) = self.evt_rx.try_recv() {
             match evt {
                 RxEvent::Connected(port) => {
@@ -753,40 +809,72 @@ print("Automation sequence completed.");
         });
     }
 
+    pub fn trigger_async_format(&mut self) {
+        self.current_format_req_id = self.current_format_req_id.wrapping_add(1);
+        self.is_formatting_async = true;
+        let req = FormatRequest {
+            req_id: self.current_format_req_id,
+            rx_buffer: self.rx_buffer.clone(),
+            rx_entries: self.rx_entries.clone(),
+            view_mode: self.view_mode,
+            show_timestamps: self.show_timestamps,
+            interleaved_view: self.interleaved_view,
+            filter_text: self.filter_text.clone(),
+            filter_is_regex: self.filter_is_regex,
+            filter_invert: self.filter_invert,
+        };
+        let _ = self.formatting_req_tx.send(req);
+    }
+
     pub fn compute_formatted_text(&self) -> String {
+        let req = FormatRequest {
+            req_id: 0,
+            rx_buffer: self.rx_buffer.clone(),
+            rx_entries: self.rx_entries.clone(),
+            view_mode: self.view_mode,
+            show_timestamps: self.show_timestamps,
+            interleaved_view: self.interleaved_view,
+            filter_text: self.filter_text.clone(),
+            filter_is_regex: self.filter_is_regex,
+            filter_invert: self.filter_invert,
+        };
+        Self::compute_formatted_text_worker(&req)
+    }
+
+    pub fn compute_formatted_text_worker(req: &FormatRequest) -> String {
         use std::fmt::Write;
 
         // Compile filter matcher if filter is set
-        let filter_regex = if !self.filter_text.is_empty() && self.filter_is_regex {
-            regex::Regex::new(&self.filter_text).ok()
+        let filter_regex = if !req.filter_text.is_empty() && req.filter_is_regex {
+            regex::Regex::new(&req.filter_text).ok()
         } else {
             None
         };
 
         let line_matches_filter = |line: &str| -> bool {
-            if self.filter_text.is_empty() {
+            if req.filter_text.is_empty() {
                 return true;
             }
             let is_match = if let Some(ref re) = filter_regex {
                 re.is_match(line)
             } else {
                 line.to_lowercase()
-                    .contains(&self.filter_text.to_lowercase())
+                    .contains(&req.filter_text.to_lowercase())
             };
-            if self.filter_invert {
+            if req.filter_invert {
                 !is_match
             } else {
                 is_match
             }
         };
 
-        if self.show_timestamps || self.interleaved_view {
+        if req.show_timestamps || req.interleaved_view {
             let mut out = String::new();
-            for entry in &self.rx_entries {
-                if !self.interleaved_view && entry.direction == crate::types::EntryDirection::Tx {
+            for entry in &req.rx_entries {
+                if !req.interleaved_view && entry.direction == crate::types::EntryDirection::Tx {
                     continue;
                 }
-                let prefix = match (self.show_timestamps, self.interleaved_view) {
+                let prefix = match (req.show_timestamps, req.interleaved_view) {
                     (true, true) => {
                         let dir_tag = match entry.direction {
                             crate::types::EntryDirection::Tx => "TX: ",
@@ -802,7 +890,7 @@ print("Automation sequence completed.");
                     },
                     (false, false) => String::new(),
                 };
-                match self.view_mode {
+                match req.view_mode {
                     ViewMode::Ascii => {
                         let text = String::from_utf8_lossy(&entry.data);
                         for line in text.split('\n') {
@@ -860,13 +948,13 @@ print("Automation sequence completed.");
             return out;
         }
 
-        match self.view_mode {
+        match req.view_mode {
             ViewMode::Ascii => {
-                if self.filter_text.is_empty() {
-                    String::from_utf8_lossy(&self.rx_buffer).to_string()
+                if req.filter_text.is_empty() {
+                    String::from_utf8_lossy(&req.rx_buffer).to_string()
                 } else {
                     let mut out = String::new();
-                    let text = String::from_utf8_lossy(&self.rx_buffer);
+                    let text = String::from_utf8_lossy(&req.rx_buffer);
                     for line in text.split('\n') {
                         let clean = line.trim_end_matches('\r');
                         if !clean.is_empty() && line_matches_filter(clean) {
@@ -879,10 +967,10 @@ print("Automation sequence completed.");
             }
             ViewMode::Hex => {
                 let mut out = String::with_capacity(
-                    self.rx_buffer.len().saturating_mul(3)
-                        + self.rx_buffer.len().checked_div(16).unwrap_or(0),
+                    req.rx_buffer.len().saturating_mul(3)
+                        + req.rx_buffer.len().checked_div(16).unwrap_or(0),
                 );
-                for chunk in self.rx_buffer.chunks(16) {
+                for chunk in req.rx_buffer.chunks(16) {
                     let mut line = String::with_capacity(48);
                     for (j, &b) in chunk.iter().enumerate() {
                         if j > 0 {
@@ -900,8 +988,8 @@ print("Automation sequence completed.");
                 out
             }
             ViewMode::Mixed => {
-                let mut out = String::with_capacity(self.rx_buffer.len().saturating_mul(5));
-                for chunk in self.rx_buffer.chunks(16) {
+                let mut out = String::with_capacity(req.rx_buffer.len().saturating_mul(5));
+                for chunk in req.rx_buffer.chunks(16) {
                     let mut hex_part = String::with_capacity(48);
                     for (j, &b) in chunk.iter().enumerate() {
                         if j > 0 {
@@ -1148,6 +1236,8 @@ mod tests {
         let (cmd_tx, _cmd_rx) = unbounded();
         let (_evt_tx, evt_rx) = unbounded();
         let (_script_rx_tx, script_rx_rx) = unbounded();
+        let (formatting_req_tx, _formatting_req_rx) = unbounded();
+        let (_formatting_res_tx, formatting_res_rx) = unbounded();
 
         SerialForgeApp {
             available_ports: vec!["/dev/ttyUSB0".into()],
@@ -1172,6 +1262,10 @@ mod tests {
             view_mode: ViewMode::Ascii,
             show_timestamps: false,
             cached_formatted_text: None,
+            is_formatting_async: false,
+            formatting_req_tx,
+            formatting_res_rx,
+            current_format_req_id: 0,
             auto_scroll: true,
             rx_bytes: 0,
             tx_bytes: 0,

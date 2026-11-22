@@ -107,6 +107,15 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         if ui.button(search_btn).clicked() {
             app.show_search_bar = !app.show_search_bar;
         }
+        if app.is_formatting_async {
+            ui.spinner();
+            ui.label(
+                egui::RichText::new("Formatting...")
+                    .italics()
+                    .size(11.0)
+                    .color(egui::Color32::from_rgb(140, 140, 140)),
+            );
+        }
     });
 
     // Check for Ctrl+F shortcut
@@ -196,7 +205,10 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         .stick_to_bottom(app.auto_scroll)
         .show(ui, |ui| {
             if app.cached_formatted_text.is_none() {
-                app.cached_formatted_text = Some(app.compute_formatted_text());
+                if !app.is_formatting_async {
+                    app.trigger_async_format();
+                }
+                app.cached_formatted_text = Some(String::new());
             }
             let formatted_text = app.cached_formatted_text.as_mut().unwrap();
 
