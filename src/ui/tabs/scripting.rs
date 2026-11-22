@@ -13,10 +13,15 @@ pub fn render_scripting_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let is_running = app.script_running.load(Ordering::Relaxed);
         if !is_running {
-            if ui.button("▶ Run Script").clicked() && app.is_connected {
+            let run_btn = if app.is_connected {
+                "▶ Run Script (F5)"
+            } else {
+                "▶ Run Script (Connect first)"
+            };
+            if ui.button(run_btn).clicked() && app.is_connected {
                 app.run_script(&ctx);
             }
-        } else if ui.button("⏹ Stop Script").clicked() {
+        } else if ui.button("⏹ Stop Script (Shift+F5)").clicked() {
             app.script_running.store(false, Ordering::Relaxed);
             app.log_system("Stopping Rhai script...");
         }

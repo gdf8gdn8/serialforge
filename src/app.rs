@@ -45,6 +45,13 @@ use std::time::{
     Instant,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModbusSubTab {
+    #[default]
+    FrameBuilder,
+    CalculatorDecoder,
+}
+
 pub struct SerialForgeApp {
     pub available_ports: Vec<String>,
     pub selected_port: String,
@@ -113,6 +120,14 @@ pub struct SerialForgeApp {
     pub preconfig_commands: Vec<PreconfigCommand>,
     pub new_preconfig_name: String,
     pub new_preconfig_cmd: String,
+
+    // Modbus RTU Helper State
+    pub modbus_subtab: ModbusSubTab,
+    pub modbus_slave_id: u8,
+    pub modbus_function: crate::modbus::ModbusFunction,
+    pub modbus_address: u16,
+    pub modbus_value_or_count: u16,
+    pub modbus_hex_input: String,
 
     // File Transfer
     pub file_path: Option<PathBuf>,
@@ -243,6 +258,12 @@ impl SerialForgeApp {
             preconfig_commands: config.preconfig_commands,
             new_preconfig_name: String::new(),
             new_preconfig_cmd: String::new(),
+            modbus_subtab: ModbusSubTab::default(),
+            modbus_slave_id: 1,
+            modbus_function: crate::modbus::ModbusFunction::ReadHoldingRegisters,
+            modbus_address: 0,
+            modbus_value_or_count: 10,
+            modbus_hex_input: String::new(),
             file_path: None,
             chunk_size: config.chunk_size,
             chunk_delay_ms: config.chunk_delay_ms,
@@ -634,6 +655,47 @@ print("Automation sequence completed.");
                 thread::sleep(duration);
             });
 
+            // Modbus RTU helpers for Rhai scripting
+            engine.register_fn("modbus_crc16", move |bytes_arr: rhai::Array| -> i64 {
+                let mut data = Vec::with_capacity(bytes_arr.len());
+                for item in bytes_arr {
+                    if let Ok(val) = item.as_int() {
+                        data.push(val as u8);
+                    }
+                }
+                i64::from(crate::modbus::modbus_crc16(&data))
+            });
+
+            engine.register_fn("modbus_build_read_holding", move |slave: i64, addr: i64, count: i64| -> rhai::Array {
+                let frame = crate::modbus::build_modbus_frame(
+                    slave as u8,
+                    crate::modbus::ModbusFunction::ReadHoldingRegisters,
+                    addr as u16,
+                    count as u16,
+                );
+                frame.into_iter().map(|b| rhai::Dynamic::from(b as i64)).collect()
+            });
+
+            engine.register_fn("modbus_build_write_register", move |slave: i64, addr: i64, value: i64| -> rhai::Array {
+                let frame = crate::modbus::build_modbus_frame(
+                    slave as u8,
+                    crate::modbus::ModbusFunction::WriteSingleRegister,
+                    addr as u16,
+                    value as u16,
+                );
+                frame.into_iter().map(|b| rhai::Dynamic::from(b as i64)).collect()
+            });
+
+            engine.register_fn("modbus_decode_response", move |bytes_arr: rhai::Array| -> String {
+                let mut data = Vec::with_capacity(bytes_arr.len());
+                for item in bytes_arr {
+                    if let Ok(val) = item.as_int() {
+                        data.push(val as u8);
+                    }
+                }
+                crate::modbus::decode_modbus_response(&data)
+            });
+
             if let Err(e) = engine.run(&script) {
                 if !is_running.load(Ordering::Relaxed) {
                     log.lock()
@@ -668,7 +730,8 @@ print("Automation sequence completed.");
             let is_match = if let Some(ref re) = filter_regex {
                 re.is_match(line)
             } else {
-                line.to_lowercase().contains(&self.filter_text.to_lowercase())
+                line.to_lowercase()
+                    .contains(&self.filter_text.to_lowercase())
             };
             if self.filter_invert {
                 !is_match
@@ -748,7 +811,7 @@ print("Automation sequence completed.");
                     let text = String::from_utf8_lossy(&self.rx_buffer);
                     for line in text.split('\n') {
                         let clean = line.trim_end_matches('\r');
-                        if line_matches_filter(clean) {
+                        if !clean.is_empty() && line_matches_filter(clean) {
                             out.push_str(clean);
                             out.push('\n');
                         }
@@ -806,6 +869,74 @@ print("Automation sequence completed.");
                 }
                 out
             }
+        }
+    }
+
+    pub fn handle_macro_shortcuts(&mut self, ui: &mut egui::Ui) {
+        // Global Script run / stop shortcuts
+        let f5_shortcut = egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F5);
+        if ui.input_mut(|i| i.consume_shortcut(&f5_shortcut))
+            && !self.script_running.load(Ordering::Relaxed)
+            && self.is_connected
+        {
+            let ctx = ui.ctx().clone();
+            self.run_script(&ctx);
+        }
+
+        let shift_f5 = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::F5);
+        if ui.input_mut(|i| i.consume_shortcut(&shift_f5))
+            && self.script_running.load(Ordering::Relaxed)
+        {
+            self.script_running.store(false, Ordering::Relaxed);
+            self.log_system("Stopping Rhai script via shortcut (Shift+F5)...");
+        }
+
+        // Iterate through preconfigured command macros
+        let mut triggered_cmd = None;
+        let mut triggered_name = None;
+
+        for item in &self.preconfig_commands {
+            if let Some(ref sc) = item.shortcut {
+                let shortcut = match sc.as_str() {
+                    "F1" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F1)),
+                    "F2" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F2)),
+                    "F3" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F3)),
+                    "F4" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F4)),
+                    "F5" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F5)),
+                    "F6" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F6)),
+                    "F7" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F7)),
+                    "F8" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F8)),
+                    "F9" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F9)),
+                    "F10" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F10)),
+                    "F11" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F11)),
+                    "F12" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F12)),
+                    "Ctrl+1" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num1)),
+                    "Ctrl+2" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num2)),
+                    "Ctrl+3" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num3)),
+                    "Ctrl+4" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num4)),
+                    "Ctrl+5" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num5)),
+                    "Ctrl+6" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num6)),
+                    "Ctrl+7" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num7)),
+                    "Ctrl+8" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num8)),
+                    "Ctrl+9" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num9)),
+                    _ => None,
+                };
+
+                if let Some(shortcut_def) = shortcut
+                    && ui.input_mut(|i| i.consume_shortcut(&shortcut_def))
+                {
+                    triggered_cmd = Some(item.cmd.clone());
+                    triggered_name = Some((item.name.clone(), sc.clone()));
+                    break;
+                }
+            }
+        }
+
+        if let Some(cmd) = triggered_cmd {
+            if let Some((name, sc)) = triggered_name {
+                self.log_system(&format!("Triggered macro preset '{name}' via shortcut {sc}"));
+            }
+            self.send_string_command(cmd);
         }
     }
 }
@@ -871,6 +1002,9 @@ impl eframe::App for SerialForgeApp {
             ctx.request_repaint_after(interval);
         }
 
+        // Check Macro Shortcuts (F1-F12, Ctrl+1..9, F5 Run Script, Shift+F5 Stop Script)
+        self.handle_macro_shortcuts(ui);
+
         // 1. TOP PANEL: Hardware Setup & Theme Switcher
         egui::Panel::top("top_panel").show(ui, |ui| {
             ui::toolbar::render_toolbar(self, ui);
@@ -894,6 +1028,11 @@ impl eframe::App for SerialForgeApp {
                     ToolTab::TransmitPresets,
                     "💬 Send & Presets",
                 );
+                ui.selectable_value(
+                    &mut self.active_tab,
+                    ToolTab::ModbusHelper,
+                    "⚙ Modbus RTU",
+                );
                 ui.selectable_value(&mut self.active_tab, ToolTab::BinaryFile, "📁 Binary File");
                 ui.selectable_value(
                     &mut self.active_tab,
@@ -912,6 +1051,9 @@ impl eframe::App for SerialForgeApp {
             match self.active_tab {
                 ToolTab::TransmitPresets => {
                     ui::tabs::presets::render_presets_tab(self, ui);
+                }
+                ToolTab::ModbusHelper => {
+                    ui::tabs::modbus_helper::render_modbus_tab(self, ui);
                 }
                 ToolTab::BinaryFile => {
                     ui::tabs::binary_file::render_binary_file_tab(self, ui);
@@ -992,6 +1134,12 @@ mod tests {
             preconfig_commands: Vec::new(),
             new_preconfig_name: String::new(),
             new_preconfig_cmd: String::new(),
+            modbus_subtab: ModbusSubTab::default(),
+            modbus_slave_id: 1,
+            modbus_function: crate::modbus::ModbusFunction::ReadHoldingRegisters,
+            modbus_address: 0,
+            modbus_value_or_count: 10,
+            modbus_hex_input: String::new(),
             file_path: None,
             chunk_size: 256,
             chunk_delay_ms: 10,
@@ -1068,5 +1216,37 @@ mod tests {
         let formatted = app.compute_formatted_text();
         assert!(formatted.contains("HELLO WORLD"));
         assert!(formatted.starts_with('['));
+    }
+
+    #[test]
+    fn test_filter_text_substring_and_invert() {
+        let mut app = create_test_app();
+        app.view_mode = ViewMode::Ascii;
+        app.rx_buffer = b"INFO: system ok\nWARN: temperature high\nERROR: device failed\n".to_vec();
+
+        // Substring match
+        app.filter_text = "ERROR".to_string();
+        app.filter_is_regex = false;
+        app.filter_invert = false;
+        let formatted = app.compute_formatted_text();
+        assert_eq!(formatted, "ERROR: device failed\n");
+
+        // Invert match
+        app.filter_invert = true;
+        let formatted_inv = app.compute_formatted_text();
+        assert_eq!(formatted_inv, "INFO: system ok\nWARN: temperature high\n");
+    }
+
+    #[test]
+    fn test_filter_text_regex() {
+        let mut app = create_test_app();
+        app.view_mode = ViewMode::Ascii;
+        app.rx_buffer = b"INFO: normal\nWARN: high\nERROR: fatal\nDEBUG: trace\n".to_vec();
+
+        app.filter_text = "ERROR|WARN".to_string();
+        app.filter_is_regex = true;
+        app.filter_invert = false;
+        let formatted = app.compute_formatted_text();
+        assert_eq!(formatted, "WARN: high\nERROR: fatal\n");
     }
 }

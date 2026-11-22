@@ -106,7 +106,15 @@ pub fn render_presets_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
 
     ui.separator();
 
-    ui.label(egui::RichText::new("⭐ Preset Command Macros").strong());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("⭐ Preset Command Macros").strong());
+        ui.label(
+            egui::RichText::new("(Trigger anytime via configured hotkeys e.g. F1-F12 or Ctrl+1..9)")
+                .italics()
+                .size(11.0),
+        );
+    });
+
     let mut to_send = None;
     let mut to_remove = None;
 
@@ -116,12 +124,39 @@ pub fn render_presets_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new("Preset Name").strong());
             ui.label(egui::RichText::new("Command String").strong());
+            ui.label(egui::RichText::new("Shortcut").strong());
             ui.label(egui::RichText::new("Actions").strong());
             ui.end_row();
 
-            for (idx, item) in app.preconfig_commands.iter().enumerate() {
+            let shortcut_options = [
+                "None", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+                "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9",
+            ];
+
+            for (idx, item) in app.preconfig_commands.iter_mut().enumerate() {
                 ui.label(&item.name);
                 ui.monospace(&item.cmd);
+
+                let current_label = item.shortcut.as_deref().unwrap_or("None");
+                egui::ComboBox::from_id_salt(format!("macro_shortcut_combo_{idx}"))
+                    .selected_text(current_label)
+                    .width(80.0)
+                    .show_ui(ui, |ui| {
+                        for &opt in &shortcut_options {
+                            let is_selected = if opt == "None" {
+                                item.shortcut.is_none()
+                            } else {
+                                item.shortcut.as_deref() == Some(opt)
+                            };
+                            if ui.selectable_label(is_selected, opt).clicked() {
+                                item.shortcut = if opt == "None" {
+                                    None
+                                } else {
+                                    Some(opt.to_string())
+                                };
+                            }
+                        }
+                    });
 
                 ui.horizontal(|ui| {
                     if ui.button("▶ Send").clicked() {
@@ -167,6 +202,7 @@ pub fn render_presets_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
             app.preconfig_commands.push(PreconfigCommand {
                 name,
                 cmd: app.new_preconfig_cmd.clone(),
+                shortcut: None,
             });
             app.new_preconfig_name.clear();
             app.new_preconfig_cmd.clear();

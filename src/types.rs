@@ -88,12 +88,15 @@ impl LineEnding {
 pub struct PreconfigCommand {
     pub name: String,
     pub cmd: String,
+    #[serde(default)]
+    pub shortcut: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Default)]
 pub enum ToolTab {
     #[default]
     TransmitPresets,
+    ModbusHelper,
     BinaryFile,
     Scripting,
     SystemLog,

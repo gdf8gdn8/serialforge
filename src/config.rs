@@ -59,14 +59,17 @@ impl Default for AppConfig {
                 PreconfigCommand {
                     name: "Ping AT".into(),
                     cmd: "AT".into(),
+                    shortcut: Some("F1".into()),
                 },
                 PreconfigCommand {
                     name: "Device Info".into(),
                     cmd: "ATI".into(),
+                    shortcut: Some("F2".into()),
                 },
                 PreconfigCommand {
                     name: "Reset Device".into(),
                     cmd: "AT+RST".into(),
+                    shortcut: Some("F3".into()),
                 },
             ],
             chunk_size: 256,
