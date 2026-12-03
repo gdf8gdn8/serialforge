@@ -13,7 +13,7 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         ui.selectable_value(&mut app.view_mode, ViewMode::Hex, "HEX");
         ui.selectable_value(&mut app.view_mode, ViewMode::Mixed, "Mixed");
         if app.view_mode != prev_mode {
-            app.cached_formatted_text = None;
+            app.invalidate_format_cache();
         }
 
         ui.separator();
@@ -21,14 +21,14 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         let prev_ts = app.show_timestamps;
         ui.checkbox(&mut app.show_timestamps, "Timestamps");
         if app.show_timestamps != prev_ts {
-            app.cached_formatted_text = None;
+            app.invalidate_format_cache();
         }
 
         let prev_interleaved = app.interleaved_view;
         ui.checkbox(&mut app.interleaved_view, "TX+RX Interleaved")
             .on_hover_text("Show transmitted (TX) commands and received (RX) responses interleaved with elapsed times");
         if app.interleaved_view != prev_interleaved {
-            app.cached_formatted_text = None;
+            app.invalidate_format_cache();
         }
 
         ui.separator();
@@ -73,29 +73,29 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         if ui.button("💾 Export View").clicked() {
             let default_name = format!("export_{}.txt", Local::now().format("%Y%m%d_%H%M%S"));
             if let Some(path) = FileDialog::new().set_file_name(&default_name).save_file() {
-                if app.cached_formatted_text.is_none() {
-                    app.cached_formatted_text = Some(app.compute_formatted_text());
+                if app.format_dirty || (app.formatted_text.is_empty() && !app.rx_buffer.is_empty())
+                {
+                    app.formatted_text = app.compute_formatted_text();
+                    app.format_dirty = false;
                 }
-                if let Some(ref text) = app.cached_formatted_text {
-                    match File::create(&path).and_then(|mut f| f.write_all(text.as_bytes())) {
-                        Ok(_) => {
-                            app.log_system(&format!(
-                                "Exported terminal view to {}",
-                                path.display()
-                            ));
-                        }
-                        Err(err) => {
-                            app.log_system(&format!("Failed to export terminal view: {err}"));
-                        }
+                match File::create(&path)
+                    .and_then(|mut f| f.write_all(app.formatted_text.as_bytes()))
+                {
+                    Ok(_) => {
+                        app.log_system(&format!(
+                            "Exported terminal view to {}",
+                            path.display()
+                        ));
+                    }
+                    Err(err) => {
+                        app.log_system(&format!("Failed to export terminal view: {err}"));
                     }
                 }
             }
         }
 
         if ui.button("🗑 Clear Console").clicked() {
-            app.rx_buffer.clear();
-            app.rx_entries.clear();
-            app.cached_formatted_text = None;
+            app.clear_terminal_buffers();
         }
 
         ui.separator();
@@ -134,25 +134,55 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
                 .hint_text("Live regex / substring..."),
         );
         if app.filter_text != prev_filter {
-            app.cached_formatted_text = None;
+            app.invalidate_format_cache();
         }
 
         let prev_regex = app.filter_is_regex;
         ui.checkbox(&mut app.filter_is_regex, "Regex");
         if app.filter_is_regex != prev_regex {
-            app.cached_formatted_text = None;
+            app.invalidate_format_cache();
         }
 
         let prev_invert = app.filter_invert;
         ui.checkbox(&mut app.filter_invert, "Invert (Exclude)");
         if app.filter_invert != prev_invert {
-            app.cached_formatted_text = None;
+            app.invalidate_format_cache();
         }
 
         if !app.filter_text.is_empty() && ui.button("✖").on_hover_text("Clear filter").clicked() {
             app.filter_text.clear();
-            app.cached_formatted_text = None;
+            app.invalidate_format_cache();
         }
+
+        ui.separator();
+        ui.label("Ring Cap:");
+        let current_cap_label = format!(
+            "{} KB / {} lines",
+            app.rx_buffer_cap_bytes / 1024,
+            app.terminal_line_cap
+        );
+        egui::ComboBox::from_id_salt("ring_buffer_cap_combo")
+            .selected_text(current_cap_label)
+            .show_ui(ui, |ui| {
+                for (bytes, lines, label) in [
+                    (64 * 1024, 2_000, "64 KB / 2,000 lines"),
+                    (256 * 1024, 5_000, "256 KB / 5,000 lines (Default)"),
+                    (512 * 1024, 10_000, "512 KB / 10,000 lines"),
+                    (1024 * 1024, 20_000, "1024 KB / 20,000 lines"),
+                ] {
+                    let selected =
+                        app.rx_buffer_cap_bytes == bytes && app.terminal_line_cap == lines;
+                    if ui.selectable_label(selected, label).clicked() {
+                        app.update_buffer_limits(bytes, lines);
+                    }
+                }
+            })
+            .response
+            .on_hover_text(format!(
+                "Bounded terminal ring buffer ({} bytes, {} lines currently buffered)",
+                app.rx_buffer.len(),
+                app.rx_buffer.newline_count()
+            ));
     });
 
     // 3. OPTIONAL CONSOLE SEARCH BAR (Ctrl+F)
@@ -204,13 +234,19 @@ pub fn render_terminal(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         .auto_shrink([false; 2])
         .stick_to_bottom(app.auto_scroll)
         .show(ui, |ui| {
-            if app.cached_formatted_text.is_none() {
-                if !app.is_formatting_async {
+            if app.format_dirty && !app.is_formatting_async {
+                let throttle = std::time::Duration::from_millis(50);
+                let ready = app
+                    .last_format_request_at
+                    .is_none_or(|t| t.elapsed() >= throttle);
+                if ready {
                     app.trigger_async_format();
+                    app.format_dirty = false;
+                } else {
+                    ui.ctx().request_repaint_after(throttle);
                 }
-                app.cached_formatted_text = Some(String::new());
             }
-            let formatted_text = app.cached_formatted_text.as_mut().unwrap();
+            let formatted_text = &mut app.formatted_text;
 
             // Compute search matches on the formatted text
             let mut search_byte_ranges = Vec::new();

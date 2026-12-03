@@ -1,4 +1,5 @@
 use crate::app::SerialForgeApp;
+use crate::pin_sequence::PinSequencePreset;
 use crate::types::TxCmd;
 use eframe::egui;
 use serialport::{
@@ -145,6 +146,83 @@ pub fn render_toolbar(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         if ui.checkbox(&mut app.dtr, "DTR").changed() && app.is_connected {
             let _ = app.cmd_tx.send(TxCmd::SetDtr(app.dtr));
         }
+
+        ui.menu_button("⚡ Pin Seq", |ui| {
+            ui.set_min_width(280.0);
+            ui.label(egui::RichText::new("RTS / DTR Timing Sequences").strong());
+            ui.separator();
+
+            ui.horizontal(|ui| {
+                ui.label("Profile:");
+                egui::ComboBox::from_id_salt("pin_seq_preset_combo")
+                    .selected_text(app.pin_seq_preset.label())
+                    .show_ui(ui, |ui| {
+                        for preset in PinSequencePreset::ALL {
+                            ui.selectable_value(&mut app.pin_seq_preset, preset, preset.label());
+                        }
+                    });
+            });
+
+            ui.label(
+                egui::RichText::new(app.pin_seq_preset.description())
+                    .size(11.0)
+                    .italics(),
+            );
+
+            ui.horizontal(|ui| {
+                ui.label("Hold:");
+                ui.add(
+                    egui::DragValue::new(&mut app.pin_seq_hold_ms)
+                        .range(1..=5000)
+                        .suffix(" ms"),
+                );
+                ui.label("Delay:");
+                ui.add(
+                    egui::DragValue::new(&mut app.pin_seq_delay_ms)
+                        .range(0..=5000)
+                        .suffix(" ms"),
+                );
+            });
+
+            ui.checkbox(&mut app.pin_seq_on_connect, "Run automatically on connect");
+
+            ui.separator();
+            if ui
+                .add_enabled(
+                    app.is_connected,
+                    egui::Button::new("⚡ Run Selected Sequence"),
+                )
+                .clicked()
+            {
+                app.trigger_pin_sequence(
+                    app.pin_seq_preset,
+                    app.pin_seq_hold_ms,
+                    app.pin_seq_delay_ms,
+                );
+                ui.close();
+            }
+
+            ui.separator();
+            ui.label(egui::RichText::new("Quick Triggers:").size(11.0).strong());
+            ui.horizontal(|ui| {
+                for (label, preset) in [
+                    ("ESP32 Boot", PinSequencePreset::Esp32Bootloader),
+                    ("ESP32 Reset", PinSequencePreset::Esp32Reset),
+                    ("Arduino Reset", PinSequencePreset::ArduinoDtrReset),
+                ] {
+                    if ui
+                        .add_enabled(app.is_connected, egui::Button::new(label))
+                        .clicked()
+                    {
+                        app.trigger_pin_sequence(preset, app.pin_seq_hold_ms, app.pin_seq_delay_ms);
+                        ui.close();
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text("Configure and trigger RTS/DTR reset & bootloader timing sequences");
+
         ui.checkbox(&mut app.auto_reconnect, "Auto-Reconnect")
             .on_hover_text("Automatically reconnect if connection drops or device restarts");
 

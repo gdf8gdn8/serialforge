@@ -1,3 +1,4 @@
+use crate::pin_sequence::PinStep;
 use crate::types::{
     RxEvent,
     TxCmd,
@@ -19,7 +20,98 @@ use std::sync::atomic::{
     Ordering,
 };
 use std::thread;
-use std::time::Duration;
+use std::time::{
+    Duration,
+    Instant,
+};
+
+fn drain_port_rx(
+    port: &mut dyn SerialPort,
+    read_buf: &mut [u8],
+    evt_tx: &Sender<RxEvent>,
+    script_rx_tx: &Sender<Vec<u8>>,
+    script_running: &AtomicBool,
+    ctx: &egui::Context,
+) {
+    if let Ok(n_read) = port.read(read_buf)
+        && n_read > 0
+    {
+        let data = read_buf[..n_read].to_vec();
+        if script_running.load(Ordering::Relaxed) {
+            let _ = script_rx_tx.send(data.clone());
+        }
+        let _ = evt_tx.send(RxEvent::DataReceived(data));
+        ctx.request_repaint();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pin_sequence(
+    port: &mut Option<Box<dyn SerialPort>>,
+    name: &str,
+    steps: &[PinStep],
+    read_buf: &mut [u8],
+    evt_tx: &Sender<RxEvent>,
+    script_rx_tx: &Sender<Vec<u8>>,
+    script_running: &AtomicBool,
+    ctx: &egui::Context,
+) {
+    let Some(p) = port.as_mut() else {
+        let _ = evt_tx.send(RxEvent::Error(format!(
+            "Cannot run pin sequence '{name}': serial port is not connected"
+        )));
+        return;
+    };
+
+    let mut last_rts = None;
+    let mut last_dtr = None;
+
+    for step in steps {
+        if let Some(dtr) = step.dtr {
+            if let Err(e) = p.write_data_terminal_ready(dtr) {
+                let _ = evt_tx.send(RxEvent::Error(format!(
+                    "Pin sequence '{name}' DTR error: {e}"
+                )));
+                return;
+            }
+            last_dtr = Some(dtr);
+        }
+        if let Some(rts) = step.rts {
+            if let Err(e) = p.write_request_to_send(rts) {
+                let _ = evt_tx.send(RxEvent::Error(format!(
+                    "Pin sequence '{name}' RTS error: {e}"
+                )));
+                return;
+            }
+            last_rts = Some(rts);
+        }
+
+        if step.delay_ms > 0 {
+            let deadline = Instant::now() + Duration::from_millis(step.delay_ms);
+            while Instant::now() < deadline {
+                // Keep draining RX during reset/boot sequences so cold-boot bytes are never dropped
+                drain_port_rx(
+                    p.as_mut(),
+                    read_buf,
+                    evt_tx,
+                    script_rx_tx,
+                    script_running,
+                    ctx,
+                );
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    thread::sleep(remaining.min(Duration::from_millis(5)));
+                }
+            }
+        }
+    }
+
+    let _ = evt_tx.send(RxEvent::PinSequenceComplete {
+        name: name.to_string(),
+        rts: last_rts,
+        dtr: last_dtr,
+    });
+}
 
 pub fn spawn_serial_worker(
     cmd_rx: Receiver<TxCmd>,
@@ -121,16 +213,15 @@ pub fn spawn_serial_worker(
                                         ctx.request_repaint();
 
                                         // Drain incoming serial RX data during transfer to prevent buffer overrun
-                                        if let Some(ref mut p) = port
-                                            && let Ok(n_read) = p.read(&mut read_buf)
-                                            && n_read > 0
-                                        {
-                                            let data = read_buf[..n_read].to_vec();
-                                            if script_running.load(Ordering::Relaxed) {
-                                                let _ = script_rx_tx.send(data.clone());
-                                            }
-                                            let _ = evt_tx.send(RxEvent::DataReceived(data));
-                                            ctx.request_repaint();
+                                        if let Some(ref mut p) = port {
+                                            drain_port_rx(
+                                                p.as_mut(),
+                                                &mut read_buf,
+                                                &evt_tx,
+                                                &script_rx_tx,
+                                                &script_running,
+                                                &ctx,
+                                            );
                                         }
 
                                         // Process any disconnect command during file transfer
@@ -166,6 +257,25 @@ pub fn spawn_serial_worker(
                     TxCmd::SetDtr(val) => {
                         if let Some(ref mut p) = port {
                             let _ = p.write_data_terminal_ready(val);
+                        }
+                    }
+                    TxCmd::RunPinSequence {
+                        name,
+                        steps,
+                        notify,
+                    } => {
+                        run_pin_sequence(
+                            &mut port,
+                            &name,
+                            &steps,
+                            &mut read_buf,
+                            &evt_tx,
+                            &script_rx_tx,
+                            &script_running,
+                            &ctx,
+                        );
+                        if let Some(tx) = notify {
+                            let _ = tx.send(());
                         }
                     }
                 }

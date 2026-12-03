@@ -1,5 +1,8 @@
 use crate::app::SerialForgeApp;
-use crate::protocol::{FramingMode, extract_packets};
+use crate::protocol::{
+    FramingMode,
+    extract_packets,
+};
 use eframe::egui;
 
 pub fn render_protocol_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
@@ -14,7 +17,9 @@ pub fn render_protocol_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
             &mut app.interleaved_view,
             "🔀 Bidirectional TX/RX Interleaving",
         )
-        .on_hover_text("Intertwine TX transmissions and RX responses in real-time with round-trip delta ms");
+        .on_hover_text(
+            "Intertwine TX transmissions and RX responses in real-time with round-trip delta ms",
+        );
     });
 
     ui.horizontal(|ui| {
@@ -22,34 +27,72 @@ pub fn render_protocol_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         egui::ComboBox::from_id_salt("framing_mode_select")
             .selected_text(app.framing_mode.description())
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.framing_mode, FramingMode::None, FramingMode::None.description());
-                ui.selectable_value(&mut app.framing_mode, FramingMode::StxEtx, FramingMode::StxEtx.description());
-                ui.selectable_value(&mut app.framing_mode, FramingMode::DleStxEtx, FramingMode::DleStxEtx.description());
-                ui.selectable_value(&mut app.framing_mode, FramingMode::Slip, FramingMode::Slip.description());
-                ui.selectable_value(&mut app.framing_mode, FramingMode::Cobs, FramingMode::Cobs.description());
-                ui.selectable_value(&mut app.framing_mode, FramingMode::CustomDelimiter, FramingMode::CustomDelimiter.description());
-                ui.selectable_value(&mut app.framing_mode, FramingMode::FixedLength, FramingMode::FixedLength.description());
+                ui.selectable_value(
+                    &mut app.framing_mode,
+                    FramingMode::None,
+                    FramingMode::None.description(),
+                );
+                ui.selectable_value(
+                    &mut app.framing_mode,
+                    FramingMode::StxEtx,
+                    FramingMode::StxEtx.description(),
+                );
+                ui.selectable_value(
+                    &mut app.framing_mode,
+                    FramingMode::DleStxEtx,
+                    FramingMode::DleStxEtx.description(),
+                );
+                ui.selectable_value(
+                    &mut app.framing_mode,
+                    FramingMode::Slip,
+                    FramingMode::Slip.description(),
+                );
+                ui.selectable_value(
+                    &mut app.framing_mode,
+                    FramingMode::Cobs,
+                    FramingMode::Cobs.description(),
+                );
+                ui.selectable_value(
+                    &mut app.framing_mode,
+                    FramingMode::CustomDelimiter,
+                    FramingMode::CustomDelimiter.description(),
+                );
+                ui.selectable_value(
+                    &mut app.framing_mode,
+                    FramingMode::FixedLength,
+                    FramingMode::FixedLength.description(),
+                );
             });
 
         match app.framing_mode {
             FramingMode::CustomDelimiter => {
                 ui.label("Start (Hex):");
-                ui.add(egui::TextEdit::singleline(&mut app.custom_frame_start).desired_width(50.0).hint_text("02"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.custom_frame_start)
+                        .desired_width(50.0)
+                        .hint_text("02"),
+                );
                 ui.label("End (Hex):");
-                ui.add(egui::TextEdit::singleline(&mut app.custom_frame_end).desired_width(50.0).hint_text("03"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.custom_frame_end)
+                        .desired_width(50.0)
+                        .hint_text("03"),
+                );
             }
             FramingMode::FixedLength => {
                 ui.label("Length:");
-                ui.add(egui::DragValue::new(&mut app.fixed_frame_len).range(1..=1024).suffix(" bytes"));
+                ui.add(
+                    egui::DragValue::new(&mut app.fixed_frame_len)
+                        .range(1..=1024)
+                        .suffix(" bytes"),
+                );
             }
             _ => {}
         }
 
         ui.separator();
         if ui.button("🗑 Clear Inspector Buffer").clicked() {
-            app.rx_entries.clear();
-            app.rx_buffer.clear();
-            app.cached_formatted_text = None;
+            app.clear_terminal_buffers();
         }
     });
 
@@ -57,13 +100,21 @@ pub fn render_protocol_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
 
     // Parse custom delimiter hex if applicable
     let custom_start = if app.framing_mode == FramingMode::CustomDelimiter {
-        let cleaned: String = app.custom_frame_start.chars().filter(|c| !c.is_whitespace()).collect();
+        let cleaned: String = app
+            .custom_frame_start
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         hex::decode(&cleaned).unwrap_or_default()
     } else {
         Vec::new()
     };
     let custom_end = if app.framing_mode == FramingMode::CustomDelimiter {
-        let cleaned: String = app.custom_frame_end.chars().filter(|c| !c.is_whitespace()).collect();
+        let cleaned: String = app
+            .custom_frame_end
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         hex::decode(&cleaned).unwrap_or_default()
     } else {
         Vec::new()
@@ -98,12 +149,12 @@ pub fn render_protocol_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
 
                         let time_str = entry.timestamp.format("%H:%M:%S%.3f").to_string();
                         let dir_text = match entry.direction {
-                            crate::types::EntryDirection::Tx => {
-                                egui::RichText::new("TX ▶").color(egui::Color32::from_rgb(80, 180, 240)).strong()
-                            }
-                            crate::types::EntryDirection::Rx => {
-                                egui::RichText::new("◀ RX").color(egui::Color32::from_rgb(100, 220, 120)).strong()
-                            }
+                            crate::types::EntryDirection::Tx => egui::RichText::new("TX ▶")
+                                .color(egui::Color32::from_rgb(80, 180, 240))
+                                .strong(),
+                            crate::types::EntryDirection::Rx => egui::RichText::new("◀ RX")
+                                .color(egui::Color32::from_rgb(100, 220, 120))
+                                .strong(),
                         };
 
                         let rtt_str = match entry.elapsed_since_prev_ms {
@@ -115,9 +166,13 @@ pub fn render_protocol_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
                             ui.label(pkt_num.to_string());
                             ui.monospace(&time_str);
                             ui.label(dir_text.clone());
-                            ui.monospace(egui::RichText::new(&rtt_str).color(egui::Color32::from_rgb(200, 180, 80)));
+                            ui.monospace(
+                                egui::RichText::new(&rtt_str)
+                                    .color(egui::Color32::from_rgb(200, 180, 80)),
+                            );
 
-                            let raw_hex: Vec<String> = raw.iter().map(|b| format!("{b:02X}")).collect();
+                            let raw_hex: Vec<String> =
+                                raw.iter().map(|b| format!("{b:02X}")).collect();
                             ui.monospace(raw_hex.join(" "));
 
                             let payload_ascii = String::from_utf8_lossy(&payload);

@@ -1,3 +1,4 @@
+use crate::pin_sequence::PinSequencePreset;
 use crate::types::{
     LineEnding,
     PreconfigCommand,
@@ -12,6 +13,25 @@ use serde::{
 pub const MAX_SYSTEM_LOG_ENTRIES: usize = 2000;
 pub const MAX_SCRIPT_LOG_ENTRIES: usize = 2000;
 pub const MAX_RX_BUFFER_SIZE: usize = 256 * 1024;
+pub const MAX_TERMINAL_LINES: usize = 5000;
+pub const DEFAULT_PIN_HOLD_MS: u64 = 100;
+pub const DEFAULT_PIN_DELAY_MS: u64 = 50;
+
+fn default_rx_buffer_cap_bytes() -> usize {
+    MAX_RX_BUFFER_SIZE
+}
+
+fn default_terminal_line_cap() -> usize {
+    MAX_TERMINAL_LINES
+}
+
+fn default_pin_hold_ms() -> u64 {
+    DEFAULT_PIN_HOLD_MS
+}
+
+fn default_pin_delay_ms() -> u64 {
+    DEFAULT_PIN_DELAY_MS
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -34,6 +54,18 @@ pub struct AppConfig {
     pub preconfig_commands: Vec<PreconfigCommand>,
     pub chunk_size: usize,
     pub chunk_delay_ms: u64,
+    #[serde(default)]
+    pub pin_seq_preset: PinSequencePreset,
+    #[serde(default = "default_pin_hold_ms")]
+    pub pin_seq_hold_ms: u64,
+    #[serde(default = "default_pin_delay_ms")]
+    pub pin_seq_delay_ms: u64,
+    #[serde(default)]
+    pub pin_seq_on_connect: bool,
+    #[serde(default = "default_rx_buffer_cap_bytes")]
+    pub rx_buffer_cap_bytes: usize,
+    #[serde(default = "default_terminal_line_cap")]
+    pub terminal_line_cap: usize,
 }
 
 impl Default for AppConfig {
@@ -74,6 +106,12 @@ impl Default for AppConfig {
             ],
             chunk_size: 256,
             chunk_delay_ms: 10,
+            pin_seq_preset: PinSequencePreset::Esp32Bootloader,
+            pin_seq_hold_ms: DEFAULT_PIN_HOLD_MS,
+            pin_seq_delay_ms: DEFAULT_PIN_DELAY_MS,
+            pin_seq_on_connect: false,
+            rx_buffer_cap_bytes: MAX_RX_BUFFER_SIZE,
+            terminal_line_cap: MAX_TERMINAL_LINES,
         }
     }
 }

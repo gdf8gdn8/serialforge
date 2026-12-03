@@ -1,7 +1,9 @@
+use crate::pin_sequence::PinStep;
 use chrono::{
     DateTime,
     Local,
 };
+use crossbeam_channel::Sender;
 use serde::{
     Deserialize,
     Serialize,
@@ -47,6 +49,11 @@ pub enum TxCmd {
     },
     SetRts(bool),
     SetDtr(bool),
+    RunPinSequence {
+        name: String,
+        steps: Vec<PinStep>,
+        notify: Option<Sender<()>>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -54,8 +61,16 @@ pub enum RxEvent {
     Connected(String),
     Disconnected,
     DataReceived(Vec<u8>),
-    FileSendProgress { sent: usize, total: usize },
+    FileSendProgress {
+        sent: usize,
+        total: usize,
+    },
     FileSendComplete,
+    PinSequenceComplete {
+        name: String,
+        rts: Option<bool>,
+        dtr: Option<bool>,
+    },
     Error(String),
 }
 

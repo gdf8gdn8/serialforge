@@ -1,8 +1,15 @@
 use crate::config::{
     AppConfig,
-    MAX_RX_BUFFER_SIZE,
     MAX_SCRIPT_LOG_ENTRIES,
     MAX_SYSTEM_LOG_ENTRIES,
+};
+use crate::pin_sequence::{
+    PinSequencePreset,
+    PinStep,
+};
+use crate::ring_buffer::{
+    TerminalByteRing,
+    TerminalEntryRing,
 };
 use crate::types::{
     LineEnding,
@@ -86,6 +93,10 @@ pub struct SerialForgeApp {
 
     pub rts: bool,
     pub dtr: bool,
+    pub pin_seq_preset: PinSequencePreset,
+    pub pin_seq_hold_ms: u64,
+    pub pin_seq_delay_ms: u64,
+    pub pin_seq_on_connect: bool,
     pub is_connected: bool,
     pub dark_mode: bool,
 
@@ -93,12 +104,16 @@ pub struct SerialForgeApp {
     pub evt_rx: Receiver<RxEvent>,
     pub script_rx_rx: Receiver<Vec<u8>>,
 
-    pub rx_buffer: Vec<u8>,
-    pub rx_entries: Vec<crate::types::TerminalEntry>,
+    pub rx_buffer: TerminalByteRing,
+    pub rx_entries: TerminalEntryRing,
+    pub rx_buffer_cap_bytes: usize,
+    pub terminal_line_cap: usize,
     pub view_mode: ViewMode,
     pub show_timestamps: bool,
-    pub cached_formatted_text: Option<String>,
+    pub formatted_text: String,
+    pub format_dirty: bool,
     pub is_formatting_async: bool,
+    pub last_format_request_at: Option<Instant>,
     pub formatting_req_tx: Sender<FormatRequest>,
     pub formatting_res_rx: Receiver<FormatResponse>,
     pub current_format_req_id: u64,
@@ -272,17 +287,28 @@ impl SerialForgeApp {
             reconnect_timer: None,
             rts: false,
             dtr: false,
+            pin_seq_preset: config.pin_seq_preset,
+            pin_seq_hold_ms: config.pin_seq_hold_ms.clamp(1, 5000),
+            pin_seq_delay_ms: config.pin_seq_delay_ms.min(5000),
+            pin_seq_on_connect: config.pin_seq_on_connect,
             is_connected: false,
             dark_mode: config.dark_mode,
             cmd_tx,
             evt_rx,
             script_rx_rx,
-            rx_buffer: Vec::new(),
-            rx_entries: Vec::new(),
+            rx_buffer: TerminalByteRing::new(config.rx_buffer_cap_bytes, config.terminal_line_cap),
+            rx_entries: TerminalEntryRing::new(
+                config.terminal_line_cap,
+                config.rx_buffer_cap_bytes,
+            ),
+            rx_buffer_cap_bytes: config.rx_buffer_cap_bytes,
+            terminal_line_cap: config.terminal_line_cap,
             view_mode: config.view_mode,
             show_timestamps: config.show_timestamps,
-            cached_formatted_text: None,
+            formatted_text: String::new(),
+            format_dirty: false,
             is_formatting_async: false,
+            last_format_request_at: None,
             formatting_req_tx: format_req_tx,
             formatting_res_rx: format_res_rx,
             current_format_req_id: 0,
@@ -432,11 +458,43 @@ print("Automation sequence completed.");
         }
     }
 
+    pub fn invalidate_format_cache(&mut self) {
+        self.format_dirty = true;
+    }
+
+    pub fn clear_terminal_buffers(&mut self) {
+        self.rx_buffer.clear();
+        self.rx_entries.clear();
+        self.formatted_text.clear();
+        self.format_dirty = false;
+    }
+
+    pub fn update_buffer_limits(&mut self, max_bytes: usize, max_lines: usize) {
+        self.rx_buffer_cap_bytes = max_bytes;
+        self.terminal_line_cap = max_lines;
+        self.rx_buffer.set_limits(max_bytes, max_lines);
+        self.rx_entries.set_limits(max_lines, max_bytes);
+        self.format_dirty = true;
+    }
+
+    pub fn trigger_pin_sequence(&mut self, preset: PinSequencePreset, hold_ms: u64, delay_ms: u64) {
+        let steps = preset.build_steps(hold_ms, delay_ms);
+        let name = preset.label().to_string();
+        self.log_system(&format!(
+            "Running pin sequence '{name}' (hold {hold_ms}ms, delay {delay_ms}ms)..."
+        ));
+        let _ = self.cmd_tx.send(TxCmd::RunPinSequence {
+            name,
+            steps,
+            notify: None,
+        });
+    }
+
     fn handle_events(&mut self) {
         // Drain any completed background formatting responses
         while let Ok(res) = self.formatting_res_rx.try_recv() {
             if res.req_id == self.current_format_req_id {
-                self.cached_formatted_text = Some(res.formatted_text);
+                self.formatted_text = res.formatted_text;
                 self.is_formatting_async = false;
             }
         }
@@ -448,6 +506,13 @@ print("Automation sequence completed.");
                     self.reconnect_timer = None;
                     self.status_msg = format!("Connected to {port}");
                     self.log_system(&format!("Successfully connected to {port}"));
+                    if self.pin_seq_on_connect {
+                        self.trigger_pin_sequence(
+                            self.pin_seq_preset,
+                            self.pin_seq_hold_ms,
+                            self.pin_seq_delay_ms,
+                        );
+                    }
                 }
                 RxEvent::Disconnected => {
                     self.is_connected = false;
@@ -467,25 +532,19 @@ print("Automation sequence completed.");
                         let _ = f.flush();
                     }
                     let now = Instant::now();
-                    let elapsed = self.last_entry_instant.map(|last| now.duration_since(last).as_millis() as u64);
+                    let elapsed = self
+                        .last_entry_instant
+                        .map(|last| now.duration_since(last).as_millis() as u64);
                     self.last_entry_instant = Some(now);
 
+                    self.rx_buffer.push_slice(&bytes);
                     self.rx_entries.push(crate::types::TerminalEntry {
                         timestamp: chrono::Local::now(),
-                        data: bytes.clone(),
+                        data: bytes,
                         direction: crate::types::EntryDirection::Rx,
                         elapsed_since_prev_ms: elapsed,
                     });
-                    if self.rx_entries.len() > 10_000 {
-                        let excess = self.rx_entries.len() - 10_000;
-                        self.rx_entries.drain(0..excess);
-                    }
-                    self.rx_buffer.extend(bytes);
-                    if self.rx_buffer.len() > MAX_RX_BUFFER_SIZE {
-                        let excess = self.rx_buffer.len() - MAX_RX_BUFFER_SIZE;
-                        self.rx_buffer.drain(0..excess);
-                    }
-                    self.cached_formatted_text = None;
+                    self.format_dirty = true;
                 }
                 RxEvent::FileSendProgress { sent, total } => {
                     self.file_progress = Some((sent, total));
@@ -495,6 +554,16 @@ print("Automation sequence completed.");
                     self.file_progress = None;
                     self.status_msg = "File transfer complete!".to_string();
                     self.log_system("Binary file transfer finished.");
+                }
+                RxEvent::PinSequenceComplete { name, rts, dtr } => {
+                    if let Some(val) = rts {
+                        self.rts = val;
+                    }
+                    if let Some(val) = dtr {
+                        self.dtr = val;
+                    }
+                    self.status_msg = format!("Pin sequence complete: {name}");
+                    self.log_system(&format!("Completed pin sequence: {name}"));
                 }
                 RxEvent::Error(e) => {
                     self.file_progress = None;
@@ -565,7 +634,9 @@ print("Automation sequence completed.");
 
         self.tx_bytes += payload.len();
         let now = Instant::now();
-        let elapsed = self.last_entry_instant.map(|last| now.duration_since(last).as_millis() as u64);
+        let elapsed = self
+            .last_entry_instant
+            .map(|last| now.duration_since(last).as_millis() as u64);
         self.last_entry_instant = Some(now);
 
         // Record TX packet in rx_entries for interleaved inspection view
@@ -575,13 +646,9 @@ print("Automation sequence completed.");
             direction: crate::types::EntryDirection::Tx,
             elapsed_since_prev_ms: elapsed,
         });
-        if self.rx_entries.len() > 10_000 {
-            let excess = self.rx_entries.len() - 10_000;
-            self.rx_entries.drain(0..excess);
-        }
 
         if self.interleaved_view {
-            self.cached_formatted_text = None;
+            self.format_dirty = true;
         }
 
         let _ = self.cmd_tx.send(TxCmd::SendData(payload));
@@ -751,6 +818,133 @@ print("Automation sequence completed.");
                 thread::sleep(duration);
             });
 
+            // Hardware pin (RTS/DTR) control & sequence helpers for Rhai scripting
+            fn execute_pin_sequence_sync(
+                cmd_tx: &Sender<TxCmd>,
+                is_running: &AtomicBool,
+                name: String,
+                steps: Vec<PinStep>,
+            ) {
+                let total_ms: u64 = steps.iter().map(|s| s.delay_ms).sum();
+                let (done_tx, done_rx) = crossbeam_channel::bounded(1);
+                if cmd_tx
+                    .send(TxCmd::RunPinSequence {
+                        name,
+                        steps,
+                        notify: Some(done_tx),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                let timeout = Duration::from_millis(total_ms.saturating_add(2000));
+                let start = Instant::now();
+                while is_running.load(Ordering::Relaxed) && start.elapsed() < timeout {
+                    if done_rx.recv_timeout(Duration::from_millis(10)).is_ok() {
+                        break;
+                    }
+                }
+            }
+
+            let cmd_tx_rts = cmd_tx.clone();
+            let is_running_rts = is_running.clone();
+            engine.register_fn("serial_set_rts", move |val: bool| {
+                execute_pin_sequence_sync(
+                    &cmd_tx_rts,
+                    &is_running_rts,
+                    format!("Set RTS={val}"),
+                    vec![PinStep {
+                        dtr: None,
+                        rts: Some(val),
+                        delay_ms: 0,
+                    }],
+                );
+            });
+
+            let cmd_tx_dtr = cmd_tx.clone();
+            let is_running_dtr = is_running.clone();
+            engine.register_fn("serial_set_dtr", move |val: bool| {
+                execute_pin_sequence_sync(
+                    &cmd_tx_dtr,
+                    &is_running_dtr,
+                    format!("Set DTR={val}"),
+                    vec![PinStep {
+                        dtr: Some(val),
+                        rts: None,
+                        delay_ms: 0,
+                    }],
+                );
+            });
+
+            let cmd_tx_pulse_rts = cmd_tx.clone();
+            let is_running_pulse_rts = is_running.clone();
+            engine.register_fn("serial_pulse_rts", move |hold_ms: i64| {
+                let hold = u64::try_from(hold_ms.max(0)).unwrap_or(0);
+                let steps = PinSequencePreset::PulseRts.build_steps(hold, 0);
+                execute_pin_sequence_sync(
+                    &cmd_tx_pulse_rts,
+                    &is_running_pulse_rts,
+                    format!("Pulse RTS ({hold}ms)"),
+                    steps,
+                );
+            });
+
+            let cmd_tx_pulse_dtr = cmd_tx.clone();
+            let is_running_pulse_dtr = is_running.clone();
+            engine.register_fn("serial_pulse_dtr", move |hold_ms: i64| {
+                let hold = u64::try_from(hold_ms.max(0)).unwrap_or(0);
+                let steps = PinSequencePreset::PulseDtr.build_steps(hold, 0);
+                execute_pin_sequence_sync(
+                    &cmd_tx_pulse_dtr,
+                    &is_running_pulse_dtr,
+                    format!("Pulse DTR ({hold}ms)"),
+                    steps,
+                );
+            });
+
+            let cmd_tx_seq1 = cmd_tx.clone();
+            let is_running_seq1 = is_running.clone();
+            engine.register_fn(
+                "serial_run_pin_sequence",
+                move |preset_name: &str| -> bool {
+                    let Some(preset) = PinSequencePreset::from_name(preset_name) else {
+                        return false;
+                    };
+                    let steps = preset.build_steps(
+                        crate::config::DEFAULT_PIN_HOLD_MS,
+                        crate::config::DEFAULT_PIN_DELAY_MS,
+                    );
+                    execute_pin_sequence_sync(
+                        &cmd_tx_seq1,
+                        &is_running_seq1,
+                        preset.label().to_string(),
+                        steps,
+                    );
+                    true
+                },
+            );
+
+            let cmd_tx_seq2 = cmd_tx.clone();
+            let is_running_seq2 = is_running.clone();
+            engine.register_fn(
+                "serial_run_pin_sequence",
+                move |preset_name: &str, hold_ms: i64, delay_ms: i64| -> bool {
+                    let Some(preset) = PinSequencePreset::from_name(preset_name) else {
+                        return false;
+                    };
+                    let hold = u64::try_from(hold_ms.max(0)).unwrap_or(0);
+                    let delay = u64::try_from(delay_ms.max(0)).unwrap_or(0);
+                    let steps = preset.build_steps(hold, delay);
+                    execute_pin_sequence_sync(
+                        &cmd_tx_seq2,
+                        &is_running_seq2,
+                        preset.label().to_string(),
+                        steps,
+                    );
+                    true
+                },
+            );
+
             // Modbus RTU helpers for Rhai scripting
             engine.register_fn("modbus_crc16", move |bytes_arr: rhai::Array| -> i64 {
                 let mut data = Vec::with_capacity(bytes_arr.len());
@@ -762,35 +956,50 @@ print("Automation sequence completed.");
                 i64::from(crate::modbus::modbus_crc16(&data))
             });
 
-            engine.register_fn("modbus_build_read_holding", move |slave: i64, addr: i64, count: i64| -> rhai::Array {
-                let frame = crate::modbus::build_modbus_frame(
-                    slave as u8,
-                    crate::modbus::ModbusFunction::ReadHoldingRegisters,
-                    addr as u16,
-                    count as u16,
-                );
-                frame.into_iter().map(|b| rhai::Dynamic::from(b as i64)).collect()
-            });
+            engine.register_fn(
+                "modbus_build_read_holding",
+                move |slave: i64, addr: i64, count: i64| -> rhai::Array {
+                    let frame = crate::modbus::build_modbus_frame(
+                        slave as u8,
+                        crate::modbus::ModbusFunction::ReadHoldingRegisters,
+                        addr as u16,
+                        count as u16,
+                    );
+                    frame
+                        .into_iter()
+                        .map(|b| rhai::Dynamic::from(b as i64))
+                        .collect()
+                },
+            );
 
-            engine.register_fn("modbus_build_write_register", move |slave: i64, addr: i64, value: i64| -> rhai::Array {
-                let frame = crate::modbus::build_modbus_frame(
-                    slave as u8,
-                    crate::modbus::ModbusFunction::WriteSingleRegister,
-                    addr as u16,
-                    value as u16,
-                );
-                frame.into_iter().map(|b| rhai::Dynamic::from(b as i64)).collect()
-            });
+            engine.register_fn(
+                "modbus_build_write_register",
+                move |slave: i64, addr: i64, value: i64| -> rhai::Array {
+                    let frame = crate::modbus::build_modbus_frame(
+                        slave as u8,
+                        crate::modbus::ModbusFunction::WriteSingleRegister,
+                        addr as u16,
+                        value as u16,
+                    );
+                    frame
+                        .into_iter()
+                        .map(|b| rhai::Dynamic::from(b as i64))
+                        .collect()
+                },
+            );
 
-            engine.register_fn("modbus_decode_response", move |bytes_arr: rhai::Array| -> String {
-                let mut data = Vec::with_capacity(bytes_arr.len());
-                for item in bytes_arr {
-                    if let Ok(val) = item.as_int() {
-                        data.push(val as u8);
+            engine.register_fn(
+                "modbus_decode_response",
+                move |bytes_arr: rhai::Array| -> String {
+                    let mut data = Vec::with_capacity(bytes_arr.len());
+                    for item in bytes_arr {
+                        if let Ok(val) = item.as_int() {
+                            data.push(val as u8);
+                        }
                     }
-                }
-                crate::modbus::decode_modbus_response(&data)
-            });
+                    crate::modbus::decode_modbus_response(&data)
+                },
+            );
 
             if let Err(e) = engine.run(&script) {
                 if !is_running.load(Ordering::Relaxed) {
@@ -809,35 +1018,39 @@ print("Automation sequence completed.");
         });
     }
 
-    pub fn trigger_async_format(&mut self) {
-        self.current_format_req_id = self.current_format_req_id.wrapping_add(1);
-        self.is_formatting_async = true;
-        let req = FormatRequest {
-            req_id: self.current_format_req_id,
-            rx_buffer: self.rx_buffer.clone(),
-            rx_entries: self.rx_entries.clone(),
+    fn build_format_request(&self, req_id: u64) -> FormatRequest {
+        let needs_entries = self.show_timestamps || self.interleaved_view;
+        FormatRequest {
+            req_id,
+            rx_buffer: if needs_entries {
+                Vec::new()
+            } else {
+                self.rx_buffer.to_vec()
+            },
+            rx_entries: if needs_entries {
+                self.rx_entries.to_vec()
+            } else {
+                Vec::new()
+            },
             view_mode: self.view_mode,
             show_timestamps: self.show_timestamps,
             interleaved_view: self.interleaved_view,
             filter_text: self.filter_text.clone(),
             filter_is_regex: self.filter_is_regex,
             filter_invert: self.filter_invert,
-        };
+        }
+    }
+
+    pub fn trigger_async_format(&mut self) {
+        self.current_format_req_id = self.current_format_req_id.wrapping_add(1);
+        self.is_formatting_async = true;
+        self.last_format_request_at = Some(Instant::now());
+        let req = self.build_format_request(self.current_format_req_id);
         let _ = self.formatting_req_tx.send(req);
     }
 
     pub fn compute_formatted_text(&self) -> String {
-        let req = FormatRequest {
-            req_id: 0,
-            rx_buffer: self.rx_buffer.clone(),
-            rx_entries: self.rx_entries.clone(),
-            view_mode: self.view_mode,
-            show_timestamps: self.show_timestamps,
-            interleaved_view: self.interleaved_view,
-            filter_text: self.filter_text.clone(),
-            filter_is_regex: self.filter_is_regex,
-            filter_invert: self.filter_invert,
-        };
+        let req = self.build_format_request(0);
         Self::compute_formatted_text_worker(&req)
     }
 
@@ -880,8 +1093,13 @@ print("Automation sequence completed.");
                             crate::types::EntryDirection::Tx => "TX: ",
                             crate::types::EntryDirection::Rx => "RX: ",
                         };
-                        let delta = entry.elapsed_since_prev_ms.map_or(String::new(), |ms| format!("(+{ms}ms) "));
-                        format!("{} {dir_tag}{delta}", entry.timestamp.format("[%H:%M:%S%.3f]"))
+                        let delta = entry
+                            .elapsed_since_prev_ms
+                            .map_or(String::new(), |ms| format!("(+{ms}ms) "));
+                        format!(
+                            "{} {dir_tag}{delta}",
+                            entry.timestamp.format("[%H:%M:%S%.3f]")
+                        )
                     }
                     (true, false) => entry.timestamp.format("[%H:%M:%S%.3f] ").to_string(),
                     (false, true) => match entry.direction {
@@ -1044,27 +1262,90 @@ print("Automation sequence completed.");
         for item in &self.preconfig_commands {
             if let Some(ref sc) = item.shortcut {
                 let shortcut = match sc.as_str() {
-                    "F1" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F1)),
-                    "F2" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F2)),
-                    "F3" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F3)),
-                    "F4" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F4)),
-                    "F5" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F5)),
-                    "F6" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F6)),
-                    "F7" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F7)),
-                    "F8" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F8)),
-                    "F9" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F9)),
-                    "F10" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F10)),
-                    "F11" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F11)),
-                    "F12" => Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, egui::Key::F12)),
-                    "Ctrl+1" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num1)),
-                    "Ctrl+2" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num2)),
-                    "Ctrl+3" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num3)),
-                    "Ctrl+4" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num4)),
-                    "Ctrl+5" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num5)),
-                    "Ctrl+6" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num6)),
-                    "Ctrl+7" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num7)),
-                    "Ctrl+8" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num8)),
-                    "Ctrl+9" => Some(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num9)),
+                    "F1" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F1,
+                    )),
+                    "F2" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F2,
+                    )),
+                    "F3" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F3,
+                    )),
+                    "F4" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F4,
+                    )),
+                    "F5" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F5,
+                    )),
+                    "F6" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F6,
+                    )),
+                    "F7" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F7,
+                    )),
+                    "F8" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F8,
+                    )),
+                    "F9" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F9,
+                    )),
+                    "F10" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F10,
+                    )),
+                    "F11" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F11,
+                    )),
+                    "F12" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::NONE,
+                        egui::Key::F12,
+                    )),
+                    "Ctrl+1" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num1,
+                    )),
+                    "Ctrl+2" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num2,
+                    )),
+                    "Ctrl+3" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num3,
+                    )),
+                    "Ctrl+4" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num4,
+                    )),
+                    "Ctrl+5" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num5,
+                    )),
+                    "Ctrl+6" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num6,
+                    )),
+                    "Ctrl+7" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num7,
+                    )),
+                    "Ctrl+8" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num8,
+                    )),
+                    "Ctrl+9" => Some(egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::Num9,
+                    )),
                     _ => None,
                 };
 
@@ -1080,7 +1361,9 @@ print("Automation sequence completed.");
 
         if let Some(cmd) = triggered_cmd {
             if let Some((name, sc)) = triggered_name {
-                self.log_system(&format!("Triggered macro preset '{name}' via shortcut {sc}"));
+                self.log_system(&format!(
+                    "Triggered macro preset '{name}' via shortcut {sc}"
+                ));
             }
             self.send_string_command(cmd);
         }
@@ -1117,6 +1400,12 @@ impl eframe::App for SerialForgeApp {
             preconfig_commands: self.preconfig_commands.clone(),
             chunk_size: self.chunk_size,
             chunk_delay_ms: self.chunk_delay_ms,
+            pin_seq_preset: self.pin_seq_preset,
+            pin_seq_hold_ms: self.pin_seq_hold_ms,
+            pin_seq_delay_ms: self.pin_seq_delay_ms,
+            pin_seq_on_connect: self.pin_seq_on_connect,
+            rx_buffer_cap_bytes: self.rx_buffer_cap_bytes,
+            terminal_line_cap: self.terminal_line_cap,
         };
         eframe::set_value(storage, eframe::APP_KEY, &config);
     }
@@ -1174,11 +1463,7 @@ impl eframe::App for SerialForgeApp {
                     ToolTab::TransmitPresets,
                     "💬 Send & Presets",
                 );
-                ui.selectable_value(
-                    &mut self.active_tab,
-                    ToolTab::ModbusHelper,
-                    "⚙ Modbus RTU",
-                );
+                ui.selectable_value(&mut self.active_tab, ToolTab::ModbusHelper, "⚙ Modbus RTU");
                 ui.selectable_value(
                     &mut self.active_tab,
                     ToolTab::ProtocolAnalyzer,
@@ -1252,17 +1537,31 @@ mod tests {
             reconnect_timer: None,
             rts: false,
             dtr: false,
+            pin_seq_preset: PinSequencePreset::Esp32Bootloader,
+            pin_seq_hold_ms: crate::config::DEFAULT_PIN_HOLD_MS,
+            pin_seq_delay_ms: crate::config::DEFAULT_PIN_DELAY_MS,
+            pin_seq_on_connect: false,
             is_connected: true,
             dark_mode: false,
             cmd_tx,
             evt_rx,
             script_rx_rx,
-            rx_buffer: Vec::new(),
-            rx_entries: Vec::new(),
+            rx_buffer: TerminalByteRing::new(
+                crate::config::MAX_RX_BUFFER_SIZE,
+                crate::config::MAX_TERMINAL_LINES,
+            ),
+            rx_entries: TerminalEntryRing::new(
+                crate::config::MAX_TERMINAL_LINES,
+                crate::config::MAX_RX_BUFFER_SIZE,
+            ),
+            rx_buffer_cap_bytes: crate::config::MAX_RX_BUFFER_SIZE,
+            terminal_line_cap: crate::config::MAX_TERMINAL_LINES,
             view_mode: ViewMode::Ascii,
             show_timestamps: false,
-            cached_formatted_text: None,
+            formatted_text: String::new(),
+            format_dirty: false,
             is_formatting_async: false,
+            last_format_request_at: None,
             formatting_req_tx,
             formatting_res_rx,
             current_format_req_id: 0,
@@ -1321,7 +1620,7 @@ mod tests {
     #[test]
     fn test_compute_formatted_text_ascii() {
         let mut app = create_test_app();
-        app.rx_buffer = b"Hello, SerialForge!".to_vec();
+        app.rx_buffer.replace_with(b"Hello, SerialForge!");
         app.view_mode = ViewMode::Ascii;
         assert_eq!(app.compute_formatted_text(), "Hello, SerialForge!");
     }
@@ -1329,7 +1628,7 @@ mod tests {
     #[test]
     fn test_compute_formatted_text_hex() {
         let mut app = create_test_app();
-        app.rx_buffer = vec![0xDE, 0xAD, 0xBE, 0xEF];
+        app.rx_buffer.replace_with(&[0xDE, 0xAD, 0xBE, 0xEF]);
         app.view_mode = ViewMode::Hex;
         assert_eq!(app.compute_formatted_text(), "DE AD BE EF");
     }
@@ -1337,7 +1636,7 @@ mod tests {
     #[test]
     fn test_compute_formatted_text_mixed() {
         let mut app = create_test_app();
-        app.rx_buffer = vec![0x41, 0x42, 0x00, 0x43];
+        app.rx_buffer.replace_with(&[0x41, 0x42, 0x00, 0x43]);
         app.view_mode = ViewMode::Mixed;
         let formatted = app.compute_formatted_text();
         assert!(formatted.contains("41 42 00 43"));
@@ -1390,7 +1689,8 @@ mod tests {
     fn test_filter_text_substring_and_invert() {
         let mut app = create_test_app();
         app.view_mode = ViewMode::Ascii;
-        app.rx_buffer = b"INFO: system ok\nWARN: temperature high\nERROR: device failed\n".to_vec();
+        app.rx_buffer
+            .replace_with(b"INFO: system ok\nWARN: temperature high\nERROR: device failed\n");
 
         // Substring match
         app.filter_text = "ERROR".to_string();
@@ -1409,7 +1709,8 @@ mod tests {
     fn test_filter_text_regex() {
         let mut app = create_test_app();
         app.view_mode = ViewMode::Ascii;
-        app.rx_buffer = b"INFO: normal\nWARN: high\nERROR: fatal\nDEBUG: trace\n".to_vec();
+        app.rx_buffer
+            .replace_with(b"INFO: normal\nWARN: high\nERROR: fatal\nDEBUG: trace\n");
 
         app.filter_text = "ERROR|WARN".to_string();
         app.filter_is_regex = true;
@@ -1441,5 +1742,61 @@ mod tests {
         let formatted = app.compute_formatted_text();
         assert!(formatted.contains("TX: AT+PING"));
         assert!(formatted.contains("RX: OK"));
+    }
+
+    #[test]
+    fn test_pin_sequence_triggered_on_connect_when_enabled() {
+        let (cmd_tx, cmd_rx) = unbounded();
+        let (evt_tx, evt_rx) = unbounded();
+        let (_script_rx_tx, script_rx_rx) = unbounded();
+        let (formatting_req_tx, _formatting_req_rx) = unbounded();
+        let (_formatting_res_tx, formatting_res_rx) = unbounded();
+
+        let mut app = create_test_app();
+        app.cmd_tx = cmd_tx;
+        app.evt_rx = evt_rx;
+        app.script_rx_rx = script_rx_rx;
+        app.formatting_req_tx = formatting_req_tx;
+        app.formatting_res_rx = formatting_res_rx;
+        app.is_connected = false;
+        app.pin_seq_on_connect = true;
+        app.pin_seq_preset = PinSequencePreset::Esp32Reset;
+        app.pin_seq_hold_ms = 120;
+        app.pin_seq_delay_ms = 40;
+
+        evt_tx
+            .send(RxEvent::Connected("/dev/ttyUSB0".into()))
+            .unwrap();
+        app.handle_events();
+
+        match cmd_rx.try_recv().unwrap() {
+            TxCmd::RunPinSequence { name, steps, .. } => {
+                assert!(name.contains("Reset"));
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[0].delay_ms, 120);
+                assert_eq!(steps[1].delay_ms, 40);
+            }
+            other => panic!("expected RunPinSequence, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_update_buffer_limits_trims_rx_buffer_and_entries() {
+        let mut app = create_test_app();
+        app.rx_buffer.push_slice(b"line1\nline2\nline3\nline4\n");
+        for i in 0..5 {
+            app.rx_entries.push(crate::types::TerminalEntry {
+                timestamp: chrono::Local::now(),
+                data: vec![i; 10],
+                direction: crate::types::EntryDirection::Rx,
+                elapsed_since_prev_ms: None,
+            });
+        }
+
+        app.update_buffer_limits(25, 2);
+        assert_eq!(app.rx_buffer.newline_count(), 2);
+        assert_eq!(app.rx_buffer.to_vec(), b"line3\nline4\n");
+        assert_eq!(app.rx_entries.len(), 2);
+        assert!(app.format_dirty);
     }
 }
