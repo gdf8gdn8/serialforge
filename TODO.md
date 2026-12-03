@@ -37,7 +37,7 @@ This document outlines planned improvements, feature suggestions, and architectu
 
 ### 8. Automation & Hardware Control
 - [x] **Modbus RTU Master Helper**: Visual tool or script utilities to calculate CRC-16 checksums, build frames (Read Holding Registers, Write Single Coil), and decode responses.
-- [ ] **Pin Signal Trigger Actions (RTS/DTR)**: Automated toggle sequences for target reboot into bootloader (e.g., ESP32 / Arduino auto-reset sequences on connect or script trigger).
+- [x] **Pin Signal Trigger Actions (RTS/DTR)**: Automated toggle sequences for target reboot into bootloader (e.g., ESP32 / Arduino auto-reset sequences on connect or script trigger).
 - [x] **Macro Keyboard Shortcuts**: Configurable keybindings (`F1`-`F12`, `Ctrl+1..9`) to trigger user presets or launch automation scripts instantly.
 
 ### 9. Protocol Analyzers & Inspections
@@ -70,14 +70,15 @@ Once incoming lines or binary frames are parsed into named fields, wire them dir
 
 ### 13. Practical Polish on Remaining Roadmap Items
 
-* **RTS/DTR Sequences:** Include common presets (e.g., ESP32 boot/reset timing profiles with configurable hold/delay in ms) and allow Rhai scripts to pulse `DTR`/`RTS` before `serial_wait_for(...)` so automated tests can test cold-boot output reliably.
-* **Large-Buffer Performance:** Since you're already thinking about stream capture and live regex filtering, keep terminal line storage in a bounded ring buffer with byte/line caps so high-baudrate streams (`921600` or `2000000` baud) don't stall `egui` frame times.
+* [x] **RTS/DTR Sequences:** Include common presets (e.g., ESP32 boot/reset timing profiles with configurable hold/delay in ms) and allow Rhai scripts to pulse `DTR`/`RTS` before `serial_wait_for(...)` so automated tests can test cold-boot output reliably.
+* [x] **Large-Buffer Performance:** Since you're already thinking about stream capture and live regex filtering, keep terminal line storage in a bounded ring buffer with byte/line caps so high-baudrate streams (`921600` or `2000000` baud) don't stall `egui` frame times.
 
 To support custom binary or ASCII wire protocols in `serialforge` without recompiling Rust code, keep the **framing + checksum + field extraction** declarative in TOML (or JSON), and use **Rhai** only for stateful sequences, custom checksums, or multi-branch payload interpretation.
 
 ### 14. Declarative Protocol Schema (TOML)
 
 A clean schema splits a frame into **framing rules** (how to find frame boundaries), **integrity checks**, **typed fields**, and **optional Rhai hooks**:
+including msgpack support
 
 ```toml
 [protocol]

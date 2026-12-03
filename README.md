@@ -138,6 +138,9 @@ cargo run --release
 | `serial_write_bytes([1, 2, 3])` | `()` | Sends an array of raw byte integers. |
 | `serial_read_line(timeout_ms)` | `String` | Blocks up to `timeout_ms` waiting for a line ending in `\r` or `\n`. |
 | `serial_wait_for("pattern", timeout_ms)` | `bool` | Waits up to `timeout_ms` for a matching substring pattern. |
+| `serial_set_rts(val)` / `serial_set_dtr(val)` | `()` | Sets the RTS or DTR hardware control line state. |
+| `serial_pulse_rts(hold_ms)` / `serial_pulse_dtr(hold_ms)` | `()` | Pulses RTS or DTR for `hold_ms` and releases before returning. |
+| `serial_run_pin_sequence("esp32_boot")` | `bool` | Runs a preset (`esp32_boot`, `esp32_reset`, `arduino_reset`, `pulse_rts`, `pulse_dtr`); optional `(preset, hold_ms, delay_ms)` overload. |
 | `sleep_ms(ms)` | `()` | Sleeps execution for specified milliseconds. |
 | `export_report("file.csv", content)` | `bool` | Appends report data or metrics directly to disk. |
 | `modbus_crc16([slave, func, ...])` | `i64` | Calculates Modbus RTU CRC-16 checksum. |
