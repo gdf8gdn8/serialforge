@@ -2,8 +2,14 @@
 //! Supports packet delimiter inspectors (SLIP 0xC0, COBS, STX-ETX, DLE-STX / DLE-ETX, Fixed Length)
 //! and Bidirectional Packet Interleaving inspection (TX + RX tracking with round-trip delta).
 
-use chrono::{DateTime, Local};
-use serde::{Deserialize, Serialize};
+use chrono::{
+    DateTime,
+    Local,
+};
+use serde::{
+    Deserialize,
+    Serialize,
+};
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Serialize, Deserialize, Default)]
 pub enum FramingMode {
@@ -150,7 +156,10 @@ pub fn dle_unstuff(payload_with_dle: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(payload_with_dle.len());
     let mut i = 0;
     while i < payload_with_dle.len() {
-        if payload_with_dle[i] == DLE && i + 1 < payload_with_dle.len() && payload_with_dle[i + 1] == DLE {
+        if payload_with_dle[i] == DLE
+            && i + 1 < payload_with_dle.len()
+            && payload_with_dle[i + 1] == DLE
+        {
             out.push(DLE);
             i += 2;
         } else {
@@ -187,7 +196,8 @@ pub fn extract_packets(
             while i < stream.len() {
                 if let Some(start_pos) = stream[i..].iter().position(|&b| b == STX) {
                     let actual_start = i + start_pos;
-                    if let Some(end_pos) = stream[actual_start + 1..].iter().position(|&b| b == ETX) {
+                    if let Some(end_pos) = stream[actual_start + 1..].iter().position(|&b| b == ETX)
+                    {
                         let actual_end = actual_start + 1 + end_pos;
                         let raw = stream[actual_start..=actual_end].to_vec();
                         let payload = stream[actual_start + 1..actual_end].to_vec();
@@ -290,7 +300,10 @@ pub fn extract_packets(
             let mut i = 0;
             while i < stream.len() {
                 let start_idx = if !custom_start.is_empty() {
-                    if let Some(pos) = stream[i..].windows(custom_start.len()).position(|w| w == custom_start) {
+                    if let Some(pos) = stream[i..]
+                        .windows(custom_start.len())
+                        .position(|w| w == custom_start)
+                    {
                         i + pos
                     } else {
                         break;
@@ -305,10 +318,14 @@ pub fn extract_packets(
                 }
 
                 if !custom_end.is_empty() {
-                    if let Some(pos) = stream[search_from..].windows(custom_end.len()).position(|w| w == custom_end) {
+                    if let Some(pos) = stream[search_from..]
+                        .windows(custom_end.len())
+                        .position(|w| w == custom_end)
+                    {
                         let end_idx = search_from + pos + custom_end.len();
                         let raw = stream[start_idx..end_idx].to_vec();
-                        let payload = stream[start_idx + custom_start.len()..search_from + pos].to_vec();
+                        let payload =
+                            stream[start_idx + custom_start.len()..search_from + pos].to_vec();
                         packets.push((raw, payload));
                         i = end_idx;
                     } else {
@@ -336,7 +353,9 @@ mod tests {
 
     #[test]
     fn test_stx_etx_extraction() {
-        let stream = vec![0xFF, 0x02, b'H', b'E', b'L', b'L', b'O', 0x03, 0xAA, 0x02, b'W', 0x03];
+        let stream = vec![
+            0xFF, 0x02, b'H', b'E', b'L', b'L', b'O', 0x03, 0xAA, 0x02, b'W', 0x03,
+        ];
         let pkts = extract_packets(&stream, FramingMode::StxEtx, &[], &[], 0);
         assert_eq!(pkts.len(), 2);
         assert_eq!(pkts[0].1, b"HELLO");

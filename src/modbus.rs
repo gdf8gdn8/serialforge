@@ -125,7 +125,9 @@ pub fn decode_modbus_response(frame: &[u8]) -> String {
         0x01 | 0x02 => {
             // Read Coils / Discrete Inputs: [slave, func, byte_count, data bytes..., crc_lo, crc_hi]
             if frame.len() < 5 {
-                return format!("Slave={slave}, Func=0x{func:02X}: Incomplete response [{crc_str}]");
+                return format!(
+                    "Slave={slave}, Func=0x{func:02X}: Incomplete response [{crc_str}]"
+                );
             }
             let byte_count = frame[2] as usize;
             let data_bytes = &frame[3..3 + byte_count.min(frame.len().saturating_sub(5))];
@@ -144,7 +146,9 @@ pub fn decode_modbus_response(frame: &[u8]) -> String {
         0x03 | 0x04 => {
             // Read Holding / Input Registers: [slave, func, byte_count, hi, lo, ..., crc_lo, crc_hi]
             if frame.len() < 5 {
-                return format!("Slave={slave}, Func=0x{func:02X}: Incomplete response [{crc_str}]");
+                return format!(
+                    "Slave={slave}, Func=0x{func:02X}: Incomplete response [{crc_str}]"
+                );
             }
             let byte_count = frame[2] as usize;
             let num_regs = byte_count / 2;
@@ -169,7 +173,9 @@ pub fn decode_modbus_response(frame: &[u8]) -> String {
                 let addr = (u16::from(frame[2]) << 8) | u16::from(frame[3]);
                 let val = (u16::from(frame[4]) << 8) | u16::from(frame[5]);
                 let state = if val == 0xFF00 { "ON" } else { "OFF" };
-                format!("Slave={slave}, Write Single Coil at Addr={addr}: {state} (0x{val:04X}) [{crc_str}]")
+                format!(
+                    "Slave={slave}, Write Single Coil at Addr={addr}: {state} (0x{val:04X}) [{crc_str}]"
+                )
             } else {
                 format!("Slave={slave}, Write Single Coil response [{crc_str}]")
             }
@@ -179,7 +185,9 @@ pub fn decode_modbus_response(frame: &[u8]) -> String {
             if frame.len() >= 8 {
                 let addr = (u16::from(frame[2]) << 8) | u16::from(frame[3]);
                 let val = (u16::from(frame[4]) << 8) | u16::from(frame[5]);
-                format!("Slave={slave}, Write Single Register at Addr={addr}: Value=0x{val:04X} ({val}) [{crc_str}]")
+                format!(
+                    "Slave={slave}, Write Single Register at Addr={addr}: Value=0x{val:04X} ({val}) [{crc_str}]"
+                )
             } else {
                 format!("Slave={slave}, Write Single Register response [{crc_str}]")
             }
@@ -189,12 +197,17 @@ pub fn decode_modbus_response(frame: &[u8]) -> String {
             if frame.len() >= 8 {
                 let addr = (u16::from(frame[2]) << 8) | u16::from(frame[3]);
                 let qty = (u16::from(frame[4]) << 8) | u16::from(frame[5]);
-                format!("Slave={slave}, Func=0x{func:02X} Success: Addr={addr}, Quantity={qty} [{crc_str}]")
+                format!(
+                    "Slave={slave}, Func=0x{func:02X} Success: Addr={addr}, Quantity={qty} [{crc_str}]"
+                )
             } else {
                 format!("Slave={slave}, Func=0x{func:02X} response [{crc_str}]")
             }
         }
-        _ => format!("Slave={slave}, Func=0x{func:02X}, Data={:02X?} [{crc_str}]", &frame[2..]),
+        _ => format!(
+            "Slave={slave}, Func=0x{func:02X}, Data={:02X?} [{crc_str}]",
+            &frame[2..]
+        ),
     }
 }
 
@@ -211,7 +224,10 @@ mod tests {
         assert_eq!(crc, 0x0BC4); // in memory lo is 0xC4, hi is 0x0B
 
         let full_frame = append_crc16(&frame_no_crc);
-        assert_eq!(full_frame, vec![0x01, 0x03, 0x00, 0x00, 0x00, 0x02, 0xC4, 0x0B]);
+        assert_eq!(
+            full_frame,
+            vec![0x01, 0x03, 0x00, 0x00, 0x00, 0x02, 0xC4, 0x0B]
+        );
         assert!(verify_crc16(&full_frame));
     }
 

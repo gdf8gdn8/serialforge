@@ -103,9 +103,10 @@ pub fn highlight_terminal_ansi_with_search(
             let mut cursor = slice_start;
             while cursor < slice_end {
                 // Find next matching range that overlaps [cursor, slice_end)
-                let matching = ranges.iter().enumerate().find(|&(_, &(r_start, r_end))| {
-                    r_end > cursor && r_start < slice_end
-                });
+                let matching = ranges
+                    .iter()
+                    .enumerate()
+                    .find(|&(_, &(r_start, r_end))| r_end > cursor && r_start < slice_end);
 
                 match matching {
                     Some((idx, &(r_start, r_end))) => {
@@ -139,7 +140,11 @@ pub fn highlight_terminal_ansi_with_search(
                         };
                         let mut format = TextFormat {
                             font_id: font_id.clone(),
-                            color: if is_dark { egui::Color32::WHITE } else { egui::Color32::BLACK },
+                            color: if is_dark {
+                                egui::Color32::WHITE
+                            } else {
+                                egui::Color32::BLACK
+                            },
                             background: bg,
                             ..Default::default()
                         };

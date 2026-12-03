@@ -153,7 +153,9 @@ fn render_frame_builder(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
             .clicked()
         {
             app.tx_bytes += frame.len();
-            let _ = app.cmd_tx.send(crate::types::TxCmd::SendData(frame.clone()));
+            let _ = app
+                .cmd_tx
+                .send(crate::types::TxCmd::SendData(frame.clone()));
             app.log_system(&format!("Sent Modbus RTU Frame: {hex_str}"));
         }
 
@@ -204,10 +206,18 @@ fn render_calc_decoder(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
                 .hint_text("e.g. 01 03 00 00 00 0A (CRC will be computed) or full response"),
         );
         if ui.button("➕ Append CRC-16").clicked() {
-            let cleaned: String = app.modbus_hex_input.chars().filter(|c| !c.is_whitespace()).collect();
+            let cleaned: String = app
+                .modbus_hex_input
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
             if let Ok(bytes) = hex::decode(&cleaned) {
                 let full = append_crc16(&bytes);
-                app.modbus_hex_input = full.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+                app.modbus_hex_input = full
+                    .iter()
+                    .map(|b| format!("{b:02X}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
             }
         }
         if ui.button("🗑 Clear").clicked() {
@@ -215,7 +225,11 @@ fn render_calc_decoder(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
         }
     });
 
-    let cleaned: String = app.modbus_hex_input.chars().filter(|c| !c.is_whitespace()).collect();
+    let cleaned: String = app
+        .modbus_hex_input
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     if let Ok(bytes) = hex::decode(&cleaned) {
         if !bytes.is_empty() {
             let crc = modbus_crc16(&bytes);
@@ -250,6 +264,9 @@ fn render_calc_decoder(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
             });
         }
     } else if !cleaned.is_empty() {
-        ui.colored_label(egui::Color32::from_rgb(220, 80, 80), "Invalid hexadecimal sequence.");
+        ui.colored_label(
+            egui::Color32::from_rgb(220, 80, 80),
+            "Invalid hexadecimal sequence.",
+        );
     }
 }

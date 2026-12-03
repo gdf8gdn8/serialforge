@@ -293,9 +293,11 @@ pub fn render_presets_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("⭐ Preset Command Macros").strong());
         ui.label(
-            egui::RichText::new("(Trigger anytime via configured hotkeys e.g. F1-F12 or Ctrl+1..9)")
-                .italics()
-                .size(11.0),
+            egui::RichText::new(
+                "(Trigger anytime via configured hotkeys e.g. F1-F12 or Ctrl+1..9)",
+            )
+            .italics()
+            .size(11.0),
         );
     });
 
@@ -314,7 +316,8 @@ pub fn render_presets_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
 
             let shortcut_options = [
                 "None", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
-                "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+9",
+                "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5", "Ctrl+6", "Ctrl+7", "Ctrl+8",
+                "Ctrl+9",
             ];
 
             for (idx, item) in app.preconfig_commands.iter_mut().enumerate() {
