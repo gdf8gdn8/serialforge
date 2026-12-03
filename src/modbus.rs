@@ -241,4 +241,41 @@ mod tests {
         assert!(decoded.contains("Modbus Exception"));
         assert!(decoded.contains("Illegal Data Address"));
     }
+
+    #[test]
+    fn test_decode_modbus_coils_response() {
+        // Slave 1, Func 1, 1 byte of coil flags: 0x05 (bits 101 -> ON, OFF, ON)
+        let resp = append_crc16(&[0x01, 0x01, 0x01, 0x05]);
+        let decoded = decode_modbus_response(&resp);
+        assert!(decoded.contains("Read Coils/Inputs (1 bytes)"));
+        assert!(decoded.contains("CRC OK"));
+    }
+
+    #[test]
+    fn test_decode_modbus_write_single_coil_response() {
+        // Slave 1, Func 5, Addr 0x0010, Val 0xFF00 (ON)
+        let resp = append_crc16(&[0x01, 0x05, 0x00, 0x10, 0xFF, 0x00]);
+        let decoded = decode_modbus_response(&resp);
+        assert!(decoded.contains("Write Single Coil at Addr=16: ON"));
+        assert!(decoded.contains("CRC OK"));
+    }
+
+    #[test]
+    fn test_decode_modbus_write_single_register_response() {
+        // Slave 1, Func 6, Addr 0x0008, Val 0x03E8 (1000)
+        let resp = append_crc16(&[0x01, 0x06, 0x00, 0x08, 0x03, 0xE8]);
+        let decoded = decode_modbus_response(&resp);
+        assert!(decoded.contains("Write Single Register at Addr=8: Value=0x03E8 (1000)"));
+        assert!(decoded.contains("CRC OK"));
+    }
+
+    #[test]
+    fn test_decode_modbus_corrupted_crc() {
+        let mut resp = append_crc16(&[0x01, 0x03, 0x02, 0x12, 0x34]);
+        // Corrupt the CRC byte
+        let len = resp.len();
+        resp[len - 1] ^= 0xFF;
+        let decoded = decode_modbus_response(&resp);
+        assert!(decoded.contains("CRC ERROR!"));
+    }
 }
