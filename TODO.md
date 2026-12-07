@@ -50,10 +50,10 @@ Your roadmap already covers the core ergonomics of a serial workbench (logging, 
 
 Instead of hardcoding each device protocol in Rust, support user-defined protocol schemas (e.g., TOML/JSON/YAML definitions) optionally paired with Rhai decoder callbacks:
 
-* **Header / Length-Prefixed Framing:** Define a preamble/magic bytes (`AA 55`), endianness, length field offset + width (e.g. `u16` big-endian payload length, including/excluding header/CRC), and checksum rule (CRC-8, CRC-16 Modbus/CCITT, CRC-32, XOR).
-* **Field-Level Decoding into Typed Columns/Trees:** Map byte offsets/bitfields to named fields (`msg_id: u8`, `flags: bitfield`, `temp_raw: i16` with scale `0.01`, `status: enum { 0: "OK", 1: "ERR" }`).
-* **Rhai Protocol Hooks:** Let a `.rhai` script act as a live decoder (`on_frame(bytes) -> map/string`) so users can decode proprietary state machines or custom payloads on the fly without recompiling `serialforge`.
-* **Live Frame Inspector Pane:** When clicking a packet in the interleaved TX/RX or framing view, show a hex/byte breakdown highlighting which bytes belong to header, payload fields, and checksum (plus a clear badge if CRC/checksum failed).
+* [x] **Header / Length-Prefixed Framing:** Define a preamble/magic bytes (`AA 55`), endianness, length field offset + width (e.g. `u16` big-endian payload length, including/excluding header/CRC), and checksum rule (CRC-8, CRC-16 Modbus/CCITT, CRC-32, XOR).
+* [x] **Field-Level Decoding into Typed Columns/Trees:** Map byte offsets/bitfields to named fields (`msg_id: u8`, `flags: bitfield`, `temp_raw: i16` with scale `0.01`, `status: enum { 0: "OK", 1: "ERR" }`).
+* [x] **Rhai Protocol Hooks:** Let a `.rhai` script act as a live decoder (`on_frame(bytes) -> map/string`) so users can decode proprietary state machines or custom payloads on the fly without recompiling `serialforge`.
+* [x] **Live Frame Inspector Pane:** When clicking a packet in the interleaved TX/RX or framing view, show a hex/byte breakdown highlighting which bytes belong to header, payload fields, and checksum (plus a clear badge if CRC/checksum failed).
 
 ### 11. Stream-to-Telemetry Bridge (Connecting Dynamic Protocols to `egui_plot`)
 
@@ -75,7 +75,7 @@ Once incoming lines or binary frames are parsed into named fields, wire them dir
 
 To support custom binary or ASCII wire protocols in `serialforge` without recompiling Rust code, keep the **framing + checksum + field extraction** declarative in TOML (or JSON), and use **Rhai** only for stateful sequences, custom checksums, or multi-branch payload interpretation.
 
-### 14. Declarative Protocol Schema (TOML)
+### 14. [x] Declarative Protocol Schema (TOML)
 
 A clean schema splits a frame into **framing rules** (how to find frame boundaries), **integrity checks**, **typed fields**, and **optional Rhai hooks**:
 including msgpack support
@@ -137,7 +137,7 @@ on_frame = "decode_frame"
 
 ```
 
-### 15. Rhai Frame Decoder Hook (`sensor_telemetry.rhai`)
+### 15. [x] Rhai Frame Decoder Hook (`sensor_telemetry.rhai`)
 
 Passing a pre-parsed map (or raw byte array `Array` of `0..=255` ints) into Rhai lets scripts enrich decoded frames, compute derived values, or decode custom sub-types while keeping hot-path framing in Rust:
 
@@ -176,6 +176,6 @@ fn decode_frame(frame) {
 
 ### 16. Suggested Rust Architecture in `serialforge`
 
-1. **Stream Framer (`ProtocolFramer`):** Feed incoming `u8` chunks from the serial reader task into a ring/byte buffer; emit `DecodedFrame { timestamp, raw_bytes, crc_valid, fields, hook_output }`. Resync cleanly on invalid CRC or oversized length fields so a single noise byte doesn't stall framing.
-2. **Typed Field Representation (`FieldValue`):** Use a compact enum (`Bool`, `Int(i64)`, `UInt(u64)`, `Float(f64)`, `Str(String)`, `Bytes(Vec<u8>)`) so **both** the Frame Inspector table/hex view and `egui_plot` can consume numeric values without re-parsing strings.
+1. [x] **Stream Framer (`ProtocolFramer`):** Feed incoming `u8` chunks from the serial reader task into a ring/byte buffer; emit `DecodedFrame { timestamp, raw_bytes, crc_valid, fields, hook_output }`. Resync cleanly on invalid CRC or oversized length fields so a single noise byte doesn't stall framing.
+2. [x] **Typed Field Representation (`FieldValue`):** Use a compact enum (`Bool`, `Int(i64)`, `UInt(u64)`, `Float(f64)`, `Str(String)`, `Bytes(Vec<u8>)`) so **both** the Frame Inspector table/hex view and `egui_plot` can consume numeric values without re-parsing strings.
 3. **Script Sandboxing:** Compile the `.rhai` file once on load into an `rhai::AST` with `Engine::new_raw()` + `OptimizationLevel::Simple` and a step/operation limit (`set_max_operations`) so a buggy script never freezes the UI thread.
