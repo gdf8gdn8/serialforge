@@ -27,6 +27,8 @@ pub enum FramingMode {
     CustomDelimiter,
     /// Fixed packet length
     FixedLength,
+    /// Declarative TOML / MessagePack protocol schema
+    DeclarativeSchema,
 }
 
 impl FramingMode {
@@ -40,6 +42,7 @@ impl FramingMode {
             Self::Cobs => "COBS (0x00 Delimiter)",
             Self::CustomDelimiter => "Custom Delimiters",
             Self::FixedLength => "Fixed Length (Bytes)",
+            Self::DeclarativeSchema => "Declarative Schema (TOML / MsgPack)",
         }
     }
 }
@@ -341,6 +344,9 @@ pub fn extract_packets(
             for chunk in stream.chunks_exact(chunk_len) {
                 packets.push((chunk.to_vec(), chunk.to_vec()));
             }
+        }
+        FramingMode::DeclarativeSchema => {
+            packets.push((stream.to_vec(), stream.to_vec()));
         }
     }
 

@@ -2350,6 +2350,7 @@ dependencies = [
  "rhai",
  "serde",
  "serialport",
+ "toml",
  "winres",
 ]
 

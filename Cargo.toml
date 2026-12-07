@@ -27,6 +27,7 @@ rhai = "1.26"        # Embedded scripting engine
 chrono = "0.4"      # Precise UI timestamps
 cansi = "2.2.1"
 regex = "1.13.1"
+toml = "0.5"
 
 [build-dependencies]
 winres = "0.1"
