@@ -1636,4 +1636,90 @@ bits = [{ name = "x", mask = 1, shift = 64 }]
 "#;
         assert!(ProtocolSchema::from_toml_str(bad_shift).is_err());
     }
+
+    #[test]
+    fn test_external_rhai_decoder_hook_overheat_and_error() {
+        let toml_path = Path::new("scripts/sensor_telemetry.toml");
+        let toml_src = std::fs::read_to_string(toml_path).unwrap();
+        let schema = ProtocolSchema::from_toml_str(&toml_src).unwrap();
+        let mut framer = ProtocolFramer::new(schema, toml_path.parent()).unwrap();
+
+        // 1. Overheat TELEMETRY frame (90.00 C = 9000 = 0x2328)
+        let mut hot_frame = vec![0xAA, 0x55, 0x05, 0x01, 0x01, 0x28, 0x23, 0x00];
+        let crc = modbus_crc16(&hot_frame[2..]);
+        hot_frame.extend_from_slice(&crc.to_le_bytes());
+
+        let hot_out = framer.feed(&hot_frame);
+        assert_eq!(hot_out.len(), 1);
+        assert!(hot_out[0].crc_valid);
+        assert_eq!(hot_out[0].hook_annotation.as_deref(), Some("OVERHEAT"));
+
+        // 2. ERROR frame with error code at raw[8] == 42
+        let mut err_frame = vec![0xAA, 0x55, 0x06, 0xFF, 0x00, 0x00, 0x00, 0x00, 42];
+        let err_crc = modbus_crc16(&err_frame[2..]);
+        err_frame.extend_from_slice(&err_crc.to_le_bytes());
+
+        let err_out = framer.feed(&err_frame);
+        assert_eq!(err_out.len(), 1);
+        assert!(err_out[0].crc_valid);
+        assert_eq!(
+            err_out[0].hook_annotation.as_deref(),
+            Some("Device error code: 42")
+        );
+
+        // 3. Short ERROR frame (raw.len() <= 8) -> error code -1
+        let mut short_err = vec![0xAA, 0x55, 0x03, 0xFF, 0x00, 0x00];
+        let short_crc = modbus_crc16(&short_err[2..]);
+        short_err.extend_from_slice(&short_crc.to_le_bytes());
+
+        let short_out = framer.feed(&short_err);
+        assert_eq!(short_out.len(), 1);
+        assert_eq!(
+            short_out[0].hook_annotation.as_deref(),
+            Some("Device error code: -1")
+        );
+
+        // 4. Normal TELEMETRY frame (20.00 C <= 85.0) -> no annotation, temp_f == 68.0
+        let mut ok_frame = vec![0xAA, 0x55, 0x05, 0x01, 0x01, 0xD0, 0x07, 0x00];
+        let ok_crc = modbus_crc16(&ok_frame[2..]);
+        ok_frame.extend_from_slice(&ok_crc.to_le_bytes());
+
+        let ok_out = framer.feed(&ok_frame);
+        assert_eq!(ok_out.len(), 1);
+        assert!(ok_out[0].crc_valid);
+        assert_eq!(ok_out[0].hook_annotation, None);
+        let temp_f = ok_out[0]
+            .hook_output
+            .get("temp_f")
+            .and_then(FieldValue::as_f64)
+            .unwrap();
+        assert!((temp_f - 68.0).abs() < 1e-6);
+
+        // 5. Corrupted CRC on external hook -> "CRC MISMATCH"
+        let mut bad_frame = vec![0xAA, 0x55, 0x05, 0x01, 0x01, 0xD0, 0x07, 0x00, 0x00, 0x00];
+        let bad_out = framer.feed(&bad_frame);
+        assert_eq!(bad_out.len(), 1);
+        assert!(!bad_out[0].crc_valid);
+        assert_eq!(
+            bad_out[0].hook_annotation.as_deref(),
+            Some("CRC MISMATCH")
+        );
+        bad_frame.clear();
+    }
+
+    #[test]
+    fn test_missing_external_rhai_hook_script_returns_error() {
+        let toml = r#"
+[protocol]
+name = "missing_hook"
+[framing]
+mode = "fixed"
+fixed_size = 4
+[hooks]
+script = "decoders/does_not_exist.rhai"
+on_frame = "decode_frame"
+"#;
+        let schema = ProtocolSchema::from_toml_str(toml).unwrap();
+        assert!(ProtocolFramer::new(schema, Some(Path::new("scripts"))).is_err());
+    }
 }
