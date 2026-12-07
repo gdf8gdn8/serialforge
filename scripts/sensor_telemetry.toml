@@ -1,0 +1,51 @@
+[protocol]
+name = "sensor_telemetry_v1"
+endianness = "little"
+
+[framing]
+mode = "header_length"
+preamble = [0xAA, 0x55]
+length_offset = 2
+length_size = 1
+length_includes_header = false
+length_includes_crc = false
+max_frame_size = 256
+
+[checksum]
+type = "crc16_modbus"
+position = "trailing"
+endianness = "little"
+range = "after_preamble"
+
+[[fields]]
+name = "msg_type"
+offset = 3
+type = "u8"
+enum = { 1 = "TELEMETRY", 2 = "ACK", 255 = "ERROR" }
+
+[[fields]]
+name = "flags"
+offset = 4
+type = "u8"
+bits = [
+  { name = "valid", mask = 0x01, shift = 0 },
+  { name = "low_batt", mask = 0x02, shift = 1 },
+]
+
+[[fields]]
+name = "temperature_c"
+offset = 5
+type = "i16"
+scale = 0.01
+bias = 0.0
+unit = "C"
+
+[[fields]]
+name = "payload_hex"
+offset = 7
+length_from = "dynamic_remaining"
+type = "bytes"
+
+[hooks]
+script = "decoders/sensor_telemetry.rhai"
+on_frame = "decode_frame"
