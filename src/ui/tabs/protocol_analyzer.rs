@@ -381,6 +381,7 @@ fn render_frame_inspector(
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("🔍 Live Frame Inspector").strong());
+            ui.monospace(frame.timestamp.format("%H:%M:%S%.3f").to_string());
             if let Some(ref ann) = frame.hook_annotation {
                 ui.colored_label(egui::Color32::from_rgb(230, 160, 50), format!("[{ann}]"));
             }

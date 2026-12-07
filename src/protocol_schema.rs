@@ -19,7 +19,14 @@ use serde::{
     Deserialize,
     Serialize,
 };
-use std::collections::BTreeMap;
+use chrono::{
+    DateTime,
+    Local,
+};
+use std::collections::{
+    BTreeMap,
+    VecDeque,
+};
 use std::fmt;
 use std::path::Path;
 
@@ -467,6 +474,7 @@ struct ChecksumResult {
 
 #[derive(Debug, Clone)]
 pub struct DecodedFrame {
+    pub timestamp: DateTime<Local>,
     pub raw_bytes: Vec<u8>,
     pub crc_valid: bool,
     pub crc_expected: Option<u64>,
@@ -476,6 +484,27 @@ pub struct DecodedFrame {
     pub fields: Vec<DecodedField>,
     pub hook_output: BTreeMap<String, FieldValue>,
     pub hook_annotation: Option<String>,
+}
+
+impl DecodedFrame {
+    /// Returns all numeric fields (including numeric Rhai hook outputs) as `(name, f64)` pairs
+    /// for direct consumption by tables and `egui_plot` telemetry series without string re-parsing.
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn numeric_fields(&self) -> Vec<(&str, f64)> {
+        let mut out = Vec::new();
+        for field in &self.fields {
+            if let Some(val) = field.value.as_f64() {
+                out.push((field.name.as_str(), val));
+            }
+        }
+        for (k, v) in &self.hook_output {
+            if let Some(val) = v.as_f64() {
+                out.push((k.as_str(), val));
+            }
+        }
+        out
+    }
 }
 
 pub struct CompiledProtocolHooks {
@@ -597,7 +626,7 @@ impl CompiledProtocolHooks {
 pub struct ProtocolFramer {
     schema: ProtocolSchema,
     hooks: Option<CompiledProtocolHooks>,
-    buffer: Vec<u8>,
+    buffer: VecDeque<u8>,
 }
 
 impl ProtocolFramer {
@@ -607,7 +636,7 @@ impl ProtocolFramer {
         Ok(Self {
             schema,
             hooks,
-            buffer: Vec::new(),
+            buffer: VecDeque::new(),
         })
     }
 
@@ -619,7 +648,7 @@ impl ProtocolFramer {
     /// Feeds incoming bytes into the stream buffer and returns all complete decoded frames.
     /// Automatically resynchronizes past noise bytes on bad preambles, oversized lengths, or bad CRCs.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<DecodedFrame> {
-        self.buffer.extend_from_slice(chunk);
+        self.buffer.extend(chunk);
         let mut frames = Vec::new();
 
         loop {
@@ -666,11 +695,12 @@ impl ProtocolFramer {
     fn try_extract_header_length(&mut self, out: &mut Vec<DecodedFrame>) -> bool {
         let preamble = &self.schema.framing.preamble;
         if !preamble.is_empty() {
-            let Some(pos) = self
+            let pos_opt = self
                 .buffer
+                .make_contiguous()
                 .windows(preamble.len())
-                .position(|w| w == preamble.as_slice())
-            else {
+                .position(|w| w == preamble.as_slice());
+            let Some(pos) = pos_opt else {
                 // Keep at most preamble.len() - 1 trailing bytes for split preamble boundary
                 let keep = preamble.len().saturating_sub(1);
                 if self.buffer.len() > keep {
@@ -699,7 +729,7 @@ impl ProtocolFramer {
             .length_endianness
             .unwrap_or(self.schema.protocol.endianness);
         let declared_len = read_uint(
-            &self.buffer,
+            self.buffer.make_contiguous(),
             self.schema.framing.length_offset,
             self.schema.framing.length_size,
             len_endian,
@@ -725,7 +755,7 @@ impl ProtocolFramer {
             return false;
         }
 
-        let candidate: Vec<u8> = self.buffer[..total_len].to_vec();
+        let candidate: Vec<u8> = self.buffer.make_contiguous()[..total_len].to_vec();
         let decoded = self.decode_packet(&candidate);
         if !decoded.crc_valid && !preamble.is_empty() {
             // Check if a valid preamble appears inside the rejected slice to avoid losing a real frame
@@ -743,11 +773,12 @@ impl ProtocolFramer {
         let end_delim = &self.schema.framing.delimiter;
 
         if !start_delim.is_empty() {
-            let Some(start_pos) = self
+            let start_opt = self
                 .buffer
+                .make_contiguous()
                 .windows(start_delim.len())
-                .position(|w| w == start_delim.as_slice())
-            else {
+                .position(|w| w == start_delim.as_slice());
+            let Some(start_pos) = start_opt else {
                 let keep = start_delim.len().saturating_sub(1);
                 if self.buffer.len() > keep {
                     let drop_n = self.buffer.len() - keep;
@@ -768,10 +799,10 @@ impl ProtocolFramer {
             return false;
         }
 
-        let Some(rel_end) = self.buffer[search_from..]
+        let rel_end_opt = self.buffer.make_contiguous()[search_from..]
             .windows(end_delim.len())
-            .position(|w| w == end_delim.as_slice())
-        else {
+            .position(|w| w == end_delim.as_slice());
+        let Some(rel_end) = rel_end_opt else {
             if self.buffer.len() > self.schema.framing.max_frame_size {
                 self.buffer.drain(0..1);
                 return true;
@@ -788,7 +819,8 @@ impl ProtocolFramer {
     }
 
     fn try_extract_msgpack(&mut self, out: &mut Vec<DecodedFrame>) -> bool {
-        match decode_msgpack_value(&self.buffer, self.schema.framing.max_frame_size) {
+        let max_size = self.schema.framing.max_frame_size;
+        match decode_msgpack_value(self.buffer.make_contiguous(), max_size) {
             Ok((_, consumed)) => {
                 let packet: Vec<u8> = self.buffer.drain(0..consumed).collect();
                 out.push(self.decode_packet(&packet));
@@ -880,6 +912,7 @@ impl ProtocolFramer {
         };
 
         DecodedFrame {
+            timestamp: Local::now(),
             raw_bytes: packet.to_vec(),
             crc_valid: crc.valid,
             crc_expected: crc.expected,
@@ -1721,5 +1754,21 @@ on_frame = "decode_frame"
 "#;
         let schema = ProtocolSchema::from_toml_str(toml).unwrap();
         assert!(ProtocolFramer::new(schema, Some(Path::new("scripts"))).is_err());
+    }
+
+    #[test]
+    fn test_decoded_frame_numeric_fields_for_plotter() {
+        let schema = ProtocolSchema::from_toml_str(EXAMPLE_TELEMETRY_TOML).unwrap();
+        let mut framer = ProtocolFramer::new(schema, None).unwrap();
+        let mut frame = vec![0xAA, 0x55, 0x06, 0x01, 0x03, 0xE8, 0x03, 0x00, 0x00];
+        let crc = modbus_crc16(&frame[2..]);
+        frame.extend_from_slice(&crc.to_le_bytes());
+
+        let decoded = framer.feed(&frame);
+        assert_eq!(decoded.len(), 1);
+        let nums = decoded[0].numeric_fields();
+        assert!(nums.iter().any(|&(k, v)| k == "temperature_c" && (v - 10.0).abs() < 1e-6));
+        assert!(nums.iter().any(|&(k, v)| k == "temp_f" && (v - 50.0).abs() < 1e-6));
+        assert!(decoded[0].timestamp.timestamp() > 0);
     }
 }
