@@ -46,6 +46,43 @@ pub struct TelemetryChannel {
     pub samples: VecDeque<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TelemetryEol {
+    #[default]
+    Auto,
+    Cr,
+    Crlf,
+    Lf,
+}
+
+impl TelemetryEol {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Cr => "CR (\\r)",
+            Self::Crlf => "CRLF (\\r\\n)",
+            Self::Lf => "LF (\\n)",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ThresholdRule {
+    pub channel: String,
+    pub above: Option<f64>,
+    pub below: Option<f64>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ThresholdEvent {
+    pub sample_index: usize,
+    pub channel: String,
+    pub value: f64,
+    pub message: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct TelemetryStore {
     pub channels: BTreeMap<String, TelemetryChannel>,
@@ -54,6 +91,9 @@ pub struct TelemetryStore {
     pub auto_scale: bool,
     pub manual_y_min: f64,
     pub manual_y_max: f64,
+    pub eol_mode: TelemetryEol,
+    pub thresholds: Vec<ThresholdRule>,
+    pub threshold_events: VecDeque<ThresholdEvent>,
     line_buf: String,
     sample_counter: usize,
 }
@@ -74,6 +114,9 @@ impl TelemetryStore {
             auto_scale: true,
             manual_y_min: 0.0,
             manual_y_max: 100.0,
+            eol_mode: TelemetryEol::Auto,
+            thresholds: Vec::new(),
+            threshold_events: VecDeque::new(),
             line_buf: String::new(),
             sample_counter: 0,
         }
@@ -81,6 +124,7 @@ impl TelemetryStore {
 
     pub fn clear(&mut self) {
         self.channels.clear();
+        self.threshold_events.clear();
         self.line_buf.clear();
         self.sample_counter = 0;
     }
@@ -89,9 +133,28 @@ impl TelemetryStore {
         let text = String::from_utf8_lossy(bytes);
         self.line_buf.push_str(&text);
 
-        while let Some(pos) = self.line_buf.find('\n') {
+        loop {
+            let next_split = match self.eol_mode {
+                TelemetryEol::Lf => self.line_buf.find('\n').map(|pos| (pos, pos + 1)),
+                TelemetryEol::Cr => self.line_buf.find('\r').map(|pos| (pos, pos + 1)),
+                TelemetryEol::Crlf => self.line_buf.find("\r\n").map(|pos| (pos, pos + 2)),
+                TelemetryEol::Auto => self.line_buf.find(['\r', '\n']).map(|pos| {
+                    let end = if self.line_buf.as_bytes()[pos] == b'\r'
+                        && self.line_buf.as_bytes().get(pos + 1) == Some(&b'\n')
+                    {
+                        pos + 2
+                    } else {
+                        pos + 1
+                    };
+                    (pos, end)
+                }),
+            };
+
+            let Some((pos, drain_end)) = next_split else {
+                break;
+            };
             let line = self.line_buf[..pos].trim().to_string();
-            self.line_buf.drain(..=pos);
+            self.line_buf.drain(..drain_end);
             if !line.is_empty() {
                 let pairs = parse_telemetry_line(&line, mode);
                 if !pairs.is_empty() {
@@ -104,6 +167,17 @@ impl TelemetryStore {
         if self.line_buf.len() > 8192 {
             self.line_buf.clear();
         }
+    }
+
+    /// Extract all numeric fields (and numeric hook outputs) from a decoded protocol frame
+    /// and record them as telemetry samples.
+    pub fn push_decoded_frame(&mut self, frame: &crate::protocol_schema::DecodedFrame) {
+        let pairs: Vec<(String, f64)> = frame
+            .numeric_fields()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        self.push_sample_pairs(&pairs);
     }
 
     pub fn push_sample_pairs(&mut self, pairs: &[(String, f64)]) {
@@ -134,6 +208,27 @@ impl TelemetryStore {
             ch.samples.push_back(*val);
             while ch.samples.len() > self.max_samples {
                 ch.samples.pop_front();
+            }
+
+            let sample_index = ch.samples.len().saturating_sub(1);
+            for rule in &self.thresholds {
+                if !rule.enabled || rule.channel != *name {
+                    continue;
+                }
+                let triggered = rule.above.is_some_and(|max| *val > max)
+                    || rule.below.is_some_and(|min| *val < min);
+                if triggered {
+                    let msg = format!("{name} = {val:.3} crossed threshold");
+                    self.threshold_events.push_back(ThresholdEvent {
+                        sample_index,
+                        channel: name.clone(),
+                        value: *val,
+                        message: msg,
+                    });
+                    while self.threshold_events.len() > 200 {
+                        self.threshold_events.pop_front();
+                    }
+                }
             }
         }
     }

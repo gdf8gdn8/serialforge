@@ -179,10 +179,13 @@ pub struct SerialForgeApp {
     pub schema_error: Option<String>,
     pub show_schema_editor: bool,
     pub inspected_frame: Option<crate::protocol_schema::DecodedFrame>,
+    pub schema_framer: Option<crate::protocol_schema::ProtocolFramer>,
 
     // Real-time Telemetry Plotter
     pub telemetry: crate::telemetry::TelemetryStore,
     pub telemetry_parse_mode: crate::telemetry::TelemetryParseMode,
+    pub script_telemetry_tx: std::sync::mpsc::Sender<(String, f64)>,
+    pub script_telemetry_rx: std::sync::mpsc::Receiver<(String, f64)>,
 
     // File Transfer
     pub file_path: Option<PathBuf>,
@@ -283,6 +286,7 @@ impl SerialForgeApp {
             _ => FlowControl::None,
         };
 
+        let (script_telemetry_tx, script_telemetry_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             available_ports: ports,
             selected_port,
@@ -366,8 +370,11 @@ impl SerialForgeApp {
             schema_error: None,
             show_schema_editor: false,
             inspected_frame: None,
+            schema_framer: None,
             telemetry: crate::telemetry::TelemetryStore::default(),
             telemetry_parse_mode: crate::telemetry::TelemetryParseMode::Auto,
+            script_telemetry_tx,
+            script_telemetry_rx,
             file_path: None,
             chunk_size: config.chunk_size,
             chunk_delay_ms: config.chunk_delay_ms,
@@ -515,6 +522,10 @@ print("Automation sequence completed.");
             }
         }
 
+        while let Ok((name, val)) = self.script_telemetry_rx.try_recv() {
+            self.telemetry.push_sample_pairs(&[(name, val)]);
+        }
+
         while let Ok(evt) = self.evt_rx.try_recv() {
             match evt {
                 RxEvent::Connected(port) => {
@@ -555,6 +566,11 @@ print("Automation sequence completed.");
 
                     self.rx_buffer.push_slice(&bytes);
                     self.telemetry.feed_bytes(&bytes, self.telemetry_parse_mode);
+                    if let Some(ref mut framer) = self.schema_framer {
+                        for frame in framer.feed(&bytes) {
+                            self.telemetry.push_decoded_frame(&frame);
+                        }
+                    }
                     self.rx_entries.push(crate::types::TerminalEntry {
                         timestamp: chrono::Local::now(),
                         data: bytes,
@@ -712,6 +728,7 @@ print("Automation sequence completed.");
         let cmd_tx = self.cmd_tx.clone();
         let script_rx_rx = self.script_rx_rx.clone();
         let is_running = self.script_running.clone();
+        let script_tel_tx = self.script_telemetry_tx.clone();
         let log = self.script_log.clone();
         let ctx_clone = ctx.clone();
 
@@ -746,6 +763,20 @@ print("Automation sequence completed.");
             let cmd_tx_send = cmd_tx.clone();
             engine.register_fn("serial_send", move |s: &str| {
                 let _ = cmd_tx_send.send(TxCmd::SendData(s.as_bytes().to_vec()));
+            });
+
+            let tel_tx_f64 = script_tel_tx.clone();
+            let ctx_tel_f64 = ctx_clone.clone();
+            engine.register_fn("plot_push", move |name: &str, value: f64| {
+                let _ = tel_tx_f64.send((name.to_string(), value));
+                ctx_tel_f64.request_repaint();
+            });
+
+            let tel_tx_i64 = script_tel_tx.clone();
+            let ctx_tel_i64 = ctx_clone.clone();
+            engine.register_fn("plot_push", move |name: &str, value: i64| {
+                let _ = tel_tx_i64.send((name.to_string(), value as f64));
+                ctx_tel_i64.request_repaint();
             });
 
             let cmd_tx_hex = cmd_tx.clone();
@@ -1545,6 +1576,7 @@ mod tests {
         let (formatting_req_tx, _formatting_req_rx) = unbounded();
         let (_formatting_res_tx, formatting_res_rx) = unbounded();
 
+        let (script_telemetry_tx, script_telemetry_rx) = std::sync::mpsc::channel();
         SerialForgeApp {
             available_ports: vec!["/dev/ttyUSB0".into()],
             selected_port: "/dev/ttyUSB0".into(),
@@ -1631,8 +1663,11 @@ mod tests {
             schema_error: None,
             show_schema_editor: false,
             inspected_frame: None,
+            schema_framer: None,
             telemetry: crate::telemetry::TelemetryStore::default(),
             telemetry_parse_mode: crate::telemetry::TelemetryParseMode::Auto,
+            script_telemetry_tx,
+            script_telemetry_rx,
             file_path: None,
             chunk_size: 256,
             chunk_delay_ms: 10,

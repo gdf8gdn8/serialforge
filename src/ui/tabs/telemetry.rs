@@ -1,5 +1,8 @@
 use crate::app::SerialForgeApp;
-use crate::telemetry::TelemetryParseMode;
+use crate::telemetry::{
+    TelemetryEol,
+    TelemetryParseMode,
+};
 use eframe::egui;
 
 pub fn render_telemetry_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
@@ -17,6 +20,20 @@ pub fn render_telemetry_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
                     TelemetryParseMode::Csv,
                 ] {
                     ui.selectable_value(&mut app.telemetry_parse_mode, mode, mode.label());
+                }
+            });
+
+        ui.label("EOL:");
+        egui::ComboBox::from_id_salt("telemetry_eol_mode")
+            .selected_text(app.telemetry.eol_mode.label())
+            .show_ui(ui, |ui| {
+                for eol in [
+                    TelemetryEol::Auto,
+                    TelemetryEol::Cr,
+                    TelemetryEol::Crlf,
+                    TelemetryEol::Lf,
+                ] {
+                    ui.selectable_value(&mut app.telemetry.eol_mode, eol, eol.label());
                 }
             });
 
@@ -162,6 +179,45 @@ pub fn render_telemetry_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
                 })
                 .collect();
             painter.add(egui::Shape::line(points, egui::Stroke::new(1.8, ch.color)));
+        }
+
+        // Draw enabled threshold lines
+        for rule in &app.telemetry.thresholds {
+            if !rule.enabled {
+                continue;
+            }
+            for bound in [rule.above, rule.below].into_iter().flatten() {
+                if bound >= y_min && bound <= y_max {
+                    let norm_y = ((bound - y_min) / y_span).clamp(0.0, 1.0) as f32;
+                    let y = plot_rect.bottom() - norm_y * plot_rect.height();
+                    painter.line_segment(
+                        [
+                            egui::pos2(plot_rect.left(), y),
+                            egui::pos2(plot_rect.right(), y),
+                        ],
+                        egui::Stroke::new(1.2, egui::Color32::from_rgb(245, 158, 11)),
+                    );
+                }
+            }
+        }
+
+        // Draw threshold crossing markers
+        for evt in &app.telemetry.threshold_events {
+            if let Some(ch) = app.telemetry.channels.get(&evt.channel) {
+                if !ch.visible || ch.samples.len() < 2 {
+                    continue;
+                }
+                let n = ch.samples.len();
+                let idx = evt.sample_index.min(n - 1);
+                let x = plot_rect.left() + (idx as f32 / (n - 1) as f32) * plot_rect.width();
+                let norm_y = ((evt.value - y_min) / y_span).clamp(0.0, 1.0) as f32;
+                let y = plot_rect.bottom() - norm_y * plot_rect.height();
+                painter.circle_filled(
+                    egui::pos2(x, y),
+                    4.0,
+                    egui::Color32::from_rgb(239, 68, 68),
+                );
+            }
         }
 
         // Hover crosshair & tooltip
