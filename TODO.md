@@ -28,8 +28,8 @@ This document outlines planned improvements, feature suggestions, and architectu
 - [x] **Report Export**: Allow scripts to write results or metrics directly to CSV/JSON test logs.
 
 ### 6. Real-time Telemetry & Plotting
-- [ ] **egui_plot Integration**: Optional telemetry plotting tab to graph real-time values from CSV or key-value streams (e.g., sensor readings, ADC channels).
-- [ ] **Multi-Channel & Legend Controls**: Channel visibility toggles, axis auto-scaling, customizable series colors, and sample rate downsampling.
+- [x] **egui_plot Integration**: Optional telemetry plotting tab to graph real-time values from CSV or key-value streams (e.g., sensor readings, ADC channels).
+- [x] **Multi-Channel & Legend Controls**: Channel visibility toggles, axis auto-scaling, customizable series colors, and sample rate downsampling.
 
 ### 7. Search & Terminal Filtering
 - [x] **Console Search & Highlight**: Search bar (`Ctrl+F`) within the terminal view to match regex or plain substrings with match counts and next/previous jumping.
