@@ -212,11 +212,7 @@ pub fn render_telemetry_tab(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
                 let x = plot_rect.left() + (idx as f32 / (n - 1) as f32) * plot_rect.width();
                 let norm_y = ((evt.value - y_min) / y_span).clamp(0.0, 1.0) as f32;
                 let y = plot_rect.bottom() - norm_y * plot_rect.height();
-                painter.circle_filled(
-                    egui::pos2(x, y),
-                    4.0,
-                    egui::Color32::from_rgb(239, 68, 68),
-                );
+                painter.circle_filled(egui::pos2(x, y), 4.0, egui::Color32::from_rgb(239, 68, 68));
             }
         }
 
