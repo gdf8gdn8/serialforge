@@ -180,6 +180,10 @@ pub struct SerialForgeApp {
     pub show_schema_editor: bool,
     pub inspected_frame: Option<crate::protocol_schema::DecodedFrame>,
 
+    // Real-time Telemetry Plotter
+    pub telemetry: crate::telemetry::TelemetryStore,
+    pub telemetry_parse_mode: crate::telemetry::TelemetryParseMode,
+
     // File Transfer
     pub file_path: Option<PathBuf>,
     pub chunk_size: usize,
@@ -362,6 +366,8 @@ impl SerialForgeApp {
             schema_error: None,
             show_schema_editor: false,
             inspected_frame: None,
+            telemetry: crate::telemetry::TelemetryStore::default(),
+            telemetry_parse_mode: crate::telemetry::TelemetryParseMode::Auto,
             file_path: None,
             chunk_size: config.chunk_size,
             chunk_delay_ms: config.chunk_delay_ms,
@@ -548,6 +554,7 @@ print("Automation sequence completed.");
                     self.last_entry_instant = Some(now);
 
                     self.rx_buffer.push_slice(&bytes);
+                    self.telemetry.feed_bytes(&bytes, self.telemetry_parse_mode);
                     self.rx_entries.push(crate::types::TerminalEntry {
                         timestamp: chrono::Local::now(),
                         data: bytes,
@@ -1479,6 +1486,7 @@ impl eframe::App for SerialForgeApp {
                     ToolTab::ProtocolAnalyzer,
                     "🔬 Protocol Analyzer",
                 );
+                ui.selectable_value(&mut self.active_tab, ToolTab::Telemetry, "📈 Telemetry");
                 ui.selectable_value(&mut self.active_tab, ToolTab::BinaryFile, "📁 Binary File");
                 ui.selectable_value(
                     &mut self.active_tab,
@@ -1503,6 +1511,9 @@ impl eframe::App for SerialForgeApp {
                 }
                 ToolTab::ProtocolAnalyzer => {
                     ui::tabs::protocol_analyzer::render_protocol_tab(self, ui);
+                }
+                ToolTab::Telemetry => {
+                    ui::tabs::telemetry::render_telemetry_tab(self, ui);
                 }
                 ToolTab::BinaryFile => {
                     ui::tabs::binary_file::render_binary_file_tab(self, ui);
@@ -1620,6 +1631,8 @@ mod tests {
             schema_error: None,
             show_schema_editor: false,
             inspected_frame: None,
+            telemetry: crate::telemetry::TelemetryStore::default(),
+            telemetry_parse_mode: crate::telemetry::TelemetryParseMode::Auto,
             file_path: None,
             chunk_size: 256,
             chunk_delay_ms: 10,

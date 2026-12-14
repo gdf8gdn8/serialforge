@@ -121,6 +121,7 @@ pub enum ToolTab {
     TransmitPresets,
     ModbusHelper,
     ProtocolAnalyzer,
+    Telemetry,
     BinaryFile,
     Scripting,
     SystemLog,

@@ -7,6 +7,7 @@ mod pin_sequence;
 mod protocol;
 mod protocol_schema;
 mod ring_buffer;
+mod telemetry;
 mod types;
 mod ui;
 mod worker;
