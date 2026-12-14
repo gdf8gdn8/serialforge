@@ -59,9 +59,9 @@ Instead of hardcoding each device protocol in Rust, support user-defined protoco
 
 Once incoming lines or binary frames are parsed into named fields, wire them directly into your planned **`egui_plot`** tab:
 
-* **Auto-Extract Numeric Fields:** Allow plotting any numeric field from a decoded binary frame or `key=value` / JSON / CSV log line without writing a custom parser per chart.
-* **Derived / Math Channels in Rhai:** Let scripts publish computed metrics (e.g., moving average, delta, unit conversion, or RSSI/latency stats) to a named plot series.
-* **Triggers & Threshold Markers:** Highlight out-of-range values on the plot and optionally trigger a Rhai script, log marker, or RTS/DTR pulse when a threshold is crossed.
+* [x] **Auto-Extract Numeric Fields:** Allow plotting any numeric field from a decoded binary frame or `key=value` / JSON / CSV log line without writing a custom parser per chart.
+* [x] **Derived / Math Channels in Rhai:** Let scripts publish computed metrics (e.g., moving average, delta, unit conversion, or RSSI/latency stats) to a named plot series.
+* [x] **Triggers & Threshold Markers:** Highlight out-of-range values on the plot and optionally trigger a Rhai script, log marker, or RTS/DTR pulse when a threshold is crossed.
 
 ### 12. Protocol Replay, Fuzzing & Capture Diffing
 
