@@ -362,7 +362,11 @@ fn render_declarative_schema_view(app: &mut SerialForgeApp, ui: &mut egui::Ui) {
                                 frame.raw_bytes.iter().map(|b| format!("{b:02X}")).collect();
                             ui.monospace(raw_hex.join(" "));
 
-                            if ui.button("🔍").on_hover_text("Inspect frame bytes & fields").clicked() {
+                            if ui
+                                .button("🔍")
+                                .on_hover_text("Inspect frame bytes & fields")
+                                .clicked()
+                            {
                                 app.inspected_frame = Some(frame);
                             }
                             ui.end_row();

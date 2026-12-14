@@ -7,6 +7,10 @@ use crate::msgpack::{
     MsgPackValue,
     decode_msgpack_value,
 };
+use chrono::{
+    DateTime,
+    Local,
+};
 use rhai::{
     AST,
     Dynamic,
@@ -18,10 +22,6 @@ use rhai::{
 use serde::{
     Deserialize,
     Serialize,
-};
-use chrono::{
-    DateTime,
-    Local,
 };
 use std::collections::{
     BTreeMap,
@@ -255,9 +255,7 @@ impl ProtocolSchema {
                     .fixed_size
                     .ok_or_else(|| "framing.fixed_size is required in fixed mode".to_string())?;
                 if size == 0 || size > self.framing.max_frame_size {
-                    return Err(
-                        "framing.fixed_size must be between 1 and max_frame_size".into(),
-                    );
+                    return Err("framing.fixed_size must be between 1 and max_frame_size".into());
                 }
             }
             SchemaFramingMode::Delimiter => {
@@ -371,7 +369,10 @@ impl FieldValue {
             Self::Float(f) => Dynamic::from(*f),
             Self::Str(s) => Dynamic::from(s.clone()),
             Self::Bytes(b) => {
-                let arr: rhai::Array = b.iter().map(|&byte| Dynamic::from(i64::from(byte))).collect();
+                let arr: rhai::Array = b
+                    .iter()
+                    .map(|&byte| Dynamic::from(i64::from(byte)))
+                    .collect();
                 Dynamic::from(arr)
             }
             Self::Array(items) => {
@@ -533,12 +534,8 @@ impl CompiledProtocolHooks {
                 Some(dir) => dir.join(rel_path),
                 None => Path::new(rel_path).to_path_buf(),
             };
-            std::fs::read_to_string(&full_path).map_err(|e| {
-                format!(
-                    "Failed to read hook script '{}': {e}",
-                    full_path.display()
-                )
-            })?
+            std::fs::read_to_string(&full_path)
+                .map_err(|e| format!("Failed to read hook script '{}': {e}", full_path.display()))?
         } else {
             return Ok(None);
         };
@@ -608,10 +605,7 @@ impl CompiledProtocolHooks {
     }
 
     pub fn invoke_checksum(&self, fn_name: &str, data: &[u8]) -> Result<u64, String> {
-        let raw_arr: rhai::Array = data
-            .iter()
-            .map(|&b| Dynamic::from(i64::from(b)))
-            .collect();
+        let raw_arr: rhai::Array = data.iter().map(|&b| Dynamic::from(i64::from(b))).collect();
         let mut scope = Scope::new();
         let res: Dynamic = self
             .engine
@@ -866,7 +860,9 @@ impl ProtocolFramer {
         let mut decoded_by_name: BTreeMap<String, FieldValue> = BTreeMap::new();
 
         if self.schema.framing.mode == SchemaFramingMode::Msgpack && self.schema.fields.is_empty() {
-            if let Ok((val, _)) = decode_msgpack_value(&packet[..body_end], self.schema.framing.max_frame_size) {
+            if let Ok((val, _)) =
+                decode_msgpack_value(&packet[..body_end], self.schema.framing.max_frame_size)
+            {
                 let fval = FieldValue::from_msgpack(val);
                 if let FieldValue::Map(ref map) = fval {
                     for (k, v) in map {
@@ -890,9 +886,7 @@ impl ProtocolFramer {
             }
         } else {
             for spec in &self.schema.fields {
-                if let Some(decoded) =
-                    self.decode_field(spec, packet, body_end, &decoded_by_name)
-                {
+                if let Some(decoded) = self.decode_field(spec, packet, body_end, &decoded_by_name) {
                     decoded_by_name.insert(decoded.name.clone(), decoded.value.clone());
                     fields.push(decoded);
                 }
@@ -1131,7 +1125,10 @@ impl ProtocolFramer {
         {
             let key = raw_int.to_string();
             if let Some(label) = enum_map.get(&key) {
-                (FieldValue::Str(label.clone()), format!("{label} ({raw_int})"))
+                (
+                    FieldValue::Str(label.clone()),
+                    format!("{label} ({raw_int})"),
+                )
             } else {
                 (raw_val.clone(), format!("UNKNOWN({raw_int})"))
             }
@@ -1386,7 +1383,11 @@ mod tests {
         assert!((temp - 23.46).abs() < 1e-6);
         assert_eq!(pkt.fields[3].value, FieldValue::Bytes(vec![0xDE, 0xAD]));
 
-        let temp_f = pkt.hook_output.get("temp_f").and_then(FieldValue::as_f64).unwrap();
+        let temp_f = pkt
+            .hook_output
+            .get("temp_f")
+            .and_then(FieldValue::as_f64)
+            .unwrap();
         assert!((temp_f - (23.46 * 1.8 + 32.0)).abs() < 1e-4);
     }
 
@@ -1572,10 +1573,7 @@ type = "bytes"
         let frames = framer.feed(&frame);
         assert_eq!(frames.len(), 1);
         assert!(!frames[0].crc_valid);
-        assert_eq!(
-            frames[0].hook_annotation.as_deref(),
-            Some("CRC MISMATCH")
-        );
+        assert_eq!(frames[0].hook_annotation.as_deref(), Some("CRC MISMATCH"));
     }
 
     #[test]
@@ -1733,10 +1731,7 @@ bits = [{ name = "x", mask = 1, shift = 64 }]
         let bad_out = framer.feed(&bad_frame);
         assert_eq!(bad_out.len(), 1);
         assert!(!bad_out[0].crc_valid);
-        assert_eq!(
-            bad_out[0].hook_annotation.as_deref(),
-            Some("CRC MISMATCH")
-        );
+        assert_eq!(bad_out[0].hook_annotation.as_deref(), Some("CRC MISMATCH"));
         bad_frame.clear();
     }
 
@@ -1767,8 +1762,14 @@ on_frame = "decode_frame"
         let decoded = framer.feed(&frame);
         assert_eq!(decoded.len(), 1);
         let nums = decoded[0].numeric_fields();
-        assert!(nums.iter().any(|&(k, v)| k == "temperature_c" && (v - 10.0).abs() < 1e-6));
-        assert!(nums.iter().any(|&(k, v)| k == "temp_f" && (v - 50.0).abs() < 1e-6));
+        assert!(
+            nums.iter()
+                .any(|&(k, v)| k == "temperature_c" && (v - 10.0).abs() < 1e-6)
+        );
+        assert!(
+            nums.iter()
+                .any(|&(k, v)| k == "temp_f" && (v - 50.0).abs() < 1e-6)
+        );
         assert!(decoded[0].timestamp.timestamp() > 0);
     }
 }
